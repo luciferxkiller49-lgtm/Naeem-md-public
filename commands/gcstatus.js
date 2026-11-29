@@ -129,7 +129,8 @@ module.exports = [
       for (const s of sent) {
         const e = acks.errorFor(s.id);
         if (e) {
-          failed.push({ gid: s.gid, why: `server ne reject kiya (code ${e})` });
+          const meaning = e === '420' ? 'is group mein members ko status post karne ki ijazat nahi (group ki setting)' : e === '479' ? 'WhatsApp ki chetawani — status phir bhi lag sakta hai, group mein dekhein' : 'server ne reject kiya';
+          failed.push({ gid: s.gid, why: `${meaning} (code ${e})` });
           gcTrace.add({ kind: 'post', group: s.gid, result: `server reject: ${e}`, id: s.id });
         } else {
           okCount += 1;

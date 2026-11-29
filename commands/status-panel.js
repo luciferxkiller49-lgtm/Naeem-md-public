@@ -30,7 +30,7 @@ module.exports = [
         lines.push(
           row('Welcome', gs.welcomeOn),
           row('Goodbye', gs.goodbyeOn),
-          row('Antilink', gs.antilink),
+          row('Antilink', gs.antilink === 'all' ? 'delete+all urls' : gs.antilink && gs.antilinkAll ? `${gs.antilink}+all urls` : gs.antilink),
           row('Antivoice', gs.antivoice),
           row('Antisticker', gs.antisticker),
           row('Antivideo', gs.antivideo),

@@ -12,7 +12,8 @@
 const bulkCache = require('../lib/bulkCache');
 const deleteGuard = require('../lib/deleteGuard');
 const { botIsAdmin } = require('../lib/groupUtil');
-const { revokeGroupStatus } = require('../lib/revoke');
+const { revokeGroupStatus, NAMES: REVOKE_NAMES } = require('../lib/revoke');
+const { safeDelete } = require('../lib/deleteQueue');
 
 const DELAY_MS = parseInt(process.env.BULK_DELETE_DELAY_MS || '250', 10); // WhatsApp ko spam na lage
 const running = new Set(); // ek chat mein ek waqt mein ek hi bulk delete
@@ -25,21 +26,19 @@ function isSelfChat(ctx) {
   return me.includes(userPart(ctx.from));
 }
 
-async function deleteKeys(ctx, chatId, keys, useRevoke, tally) {
+async function deleteKeys(ctx, chatId, keys, useRevoke, tally, strategy) {
   let done = 0;
-  for (let i = 0; i < keys.length; i++) {
-    const key = keys[i];
+  for (const key of keys) {
     deleteGuard.mark(key.id);
     try {
       if (useRevoke) {
-        // Group status: pehli status par tareeqe check karke (confirm), baqi par jo tareeka chala wahi / sab bina intezar
-        const r = await revokeGroupStatus(ctx.sock, chatId, key, { mode: tally.confirmedOnce || i > 0 ? 'fast' : 'confirm' });
-        if (r.state === 'confirmed') { tally.confirmed++; tally.confirmedOnce = true; tally.via = r.via; done++; }
-        else if (r.state === 'sent') { tally.sent++; done++; }
+        // Group status: kai tareeqe bheje jate hain (ya ek jo .delstory <tareeqa> se chuna); sirf server ka error dekha ja sakta hai
+        const r = await revokeGroupStatus(ctx.sock, chatId, key, { strategy });
+        if (r.state === 'sent') { tally.sent++; done++; }
         else { tally.failed++; tally.lastErr = r.error || r.tried.join(' | '); }
       } else {
-        await ctx.sock.sendMessage(chatId, { delete: key });
-        done++;
+        const r = await safeDelete(ctx.sock, chatId, key);
+        if (r.ok) done++; else { tally.failed++; tally.lastErr = r.error; }
       }
     } catch (e) { tally.failed++; tally.lastErr = e.message; console.error(`[BULK] delete fail ${key.id} in ${chatId}: ${e.message}`); }
     await sleep(DELAY_MS);
@@ -79,7 +78,9 @@ function bulkDelete({ name, aliases, description, take, noun, otherNoun, otherCm
 
       try {
         let total = 0; let done = 0; let skipped = 0; let groups = 0;
-        const tally = { confirmed: 0, sent: 0, failed: 0, confirmedOnce: false, via: null, lastErr: null };
+        const tally = { sent: 0, failed: 0, lastErr: null };
+        // .delstory <tareeqa>: sirf ek tareeqa aazmana (jaise .delstory wrapped). Naam na ho to sab tareeqe.
+        const strategy = revoke && REVOKE_NAMES.includes(String(ctx.args?.[0] || '').toLowerCase()) ? String(ctx.args[0]).toLowerCase() : undefined;
         for (const chatId of targets) {
           // "all" mein har group mein bot ka admin hona jaanch lete hain (baqi groups chhor dete hain, un ke records waise hi rehte hain)
           if (self && chatId.endsWith('@g.us')) {
@@ -91,7 +92,7 @@ function bulkDelete({ name, aliases, description, take, noun, otherNoun, otherCm
           const keys = await take(chatId);
           if (!keys.length) continue;
           total += keys.length;
-          done += await deleteKeys(ctx, chatId, keys, !!revoke, tally);
+          done += await deleteKeys(ctx, chatId, keys, !!revoke, tally, strategy);
           groups++;
         }
 
@@ -104,12 +105,11 @@ function bulkDelete({ name, aliases, description, take, noun, otherNoun, otherCm
         const where = self ? ` (${groups} group(s))` : '';
         const extra = skipped ? `\n⚠️ ${skipped} group(s) chhor diye (bot wahan admin nahi).` : '';
         if (revoke) {
-          // Pehle "10/10 delete ho gaye" likha jata tha jab bhejne mein error na aaye — status wahin rehta tha. Ab sach:
+          // Bot ko status ke delete ka asar pata nahi chal sakta (sirf server ka error). Isliye sach batate hain:
           const parts = [];
-          if (tally.confirmed) parts.push(`✅ ${tally.confirmed} delete CONFIRM hue (tareeka: ${tally.via})`);
-          if (tally.sent) parts.push(`📤 ${tally.sent} bheje gaye par WhatsApp ne confirm nahi kiya — group mein jaanch lein`);
+          if (tally.sent) parts.push(`📤 ${tally.sent} ke liye delete bheja gaya${strategy ? ` (tareeqa: ${strategy})` : ' (sab tareeqe)'} — group mein dekh kar pakka karein`);
           if (tally.failed) parts.push(`❌ ${tally.failed} fail${tally.lastErr ? ` (${String(tally.lastErr).slice(0, 80)})` : ''}`);
-          return ctx.reply(`🗑️ ${total} ${noun}${where}:\n${parts.join('\n')}${extra}\n\nℹ️ Wajah dekhne ke liye us group mein .gcdiag chalayein.`);
+          return ctx.reply(`🗑️ ${total} ${noun}${where}:\n${parts.join('\n')}${extra}\n\nℹ️ Agar status phir bhi rahe: .delstory ${REVOKE_NAMES.slice(0, 3).join(' / .delstory ')} ... ek ek tareeqa aazma kar dekhein ke kaun sa chalta hai, aur .gcdiag chalayein.`);
         }
         return ctx.reply(`✅ ${done}/${total} ${noun} delete ho gaye${where}.${extra}`);
       } finally {

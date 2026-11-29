@@ -49,6 +49,7 @@ module.exports = [
       if (opt === 'off') {
         const updates = {};
         for (const f of PROTECTED_FIELDS) updates[f] = false;
+        updates.antilinkAll = false; // antilink ka scope bhi saaf
         await store.setGroupSettings(from, updates);
         return sock.sendMessage(from, {
           text: `🛡️ Group protection OFF — ${PROTECTED_FIELDS.join(', ')} sab OFF kar diye gaye hain.`,

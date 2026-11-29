@@ -143,7 +143,7 @@ module.exports = [
         lines.push('', '👥 *Is group ki settings*', '',
           `Welcome: ${onOff(gs.welcomeOn)}`,
           `Goodbye: ${onOff(gs.goodbyeOn)}`,
-          `Antilink: ${mode(gs.antilink)}`,
+          `Antilink: ${mode(gs.antilink)}${gs.antilink && gs.antilink !== 'all' && gs.antilinkAll ? ' + all urls' : ''}`,
           `Antivoice: ${mode(gs.antivoice)}`,
           `Antisticker: ${mode(gs.antisticker)}`,
           `Antivideo: ${mode(gs.antivideo)}`,

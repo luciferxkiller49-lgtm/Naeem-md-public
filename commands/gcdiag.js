@@ -2,7 +2,7 @@
 const store = require('../lib/store');
 const gcTrace = require('../lib/gcTrace');
 const { botIsAdmin } = require('../lib/groupUtil');
-const { stats: revokeStats } = require('../lib/revoke');
+const { stats: revokeStats, NAMES: revokeNames } = require('../lib/revoke');
 
 const ago = (t) => {
   const s = Math.max(0, Math.round((Date.now() - t) / 1000));
@@ -52,13 +52,14 @@ module.exports = [
         }
       }
 
-      // Delete (revoke) ke tareeqe ka hisaab: kaun sa tareeka chala, kaun sa confirm hua, kis error par fail
+      // Delete (revoke) ke tareeqe: bot ko asar pata nahi chalta, sirf server ka error dikhta hai
       if (revokeStats.revokes) {
-        lines.push('', `🗑️ *Delete ke nateeje* (restart ke baad se): kul ${revokeStats.revokes} — confirm ${revokeStats.confirmed}, bheje par confirm nahi ${revokeStats.sent}, fail ${revokeStats.failed}`);
+        lines.push('', `🗑️ *Status delete ki koshishen* (restart ke baad se): kul ${revokeStats.revokes} — bheje ${revokeStats.sent}, har tareeqa fail ${revokeStats.failed}`);
         for (const [name, s] of Object.entries(revokeStats.byStrategy)) {
           const errs = Object.entries(s.errors).map(([k, v]) => `${k}×${v}`).join(', ');
-          lines.push(`   • ${name}: ${s.tries} baar, confirm ${s.confirmed}${errs ? `, error: ${errs}` : ''}`);
+          lines.push(`   • ${name}: ${s.tries} baar${errs ? `, server error: ${errs}` : ', koi server error nahi'}`);
         }
+        lines.push(`ℹ️ "koi error nahi" ka matlab sirf ye hai ke server ne reject nahi kiya — status gaya ya nahi, group mein dekhein. Ek tareeqa chun kar: .delstory <${revokeNames.join('|')}>`);
       }
 
       if ((args[0] || '').toLowerCase() === 'raw') {
