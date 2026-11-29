@@ -2,6 +2,7 @@
 const store = require('../lib/store');
 const gcTrace = require('../lib/gcTrace');
 const { botIsAdmin } = require('../lib/groupUtil');
+const { stats: revokeStats } = require('../lib/revoke');
 
 const ago = (t) => {
   const s = Math.max(0, Math.round((Date.now() - t) / 1000));
@@ -48,6 +49,15 @@ module.exports = [
           const where = e.group ? ` • grp …${tail(e.group)}` : '';
           const route = e.route ? ` • raasta: ${e.route}` : '';
           lines.push(`• ${ago(e.t)} pehle [${e.kind}]${route}${where}${who}\n   ↳ ${e.result}`);
+        }
+      }
+
+      // Delete (revoke) ke tareeqe ka hisaab: kaun sa tareeka chala, kaun sa confirm hua, kis error par fail
+      if (revokeStats.revokes) {
+        lines.push('', `🗑️ *Delete ke nateeje* (restart ke baad se): kul ${revokeStats.revokes} — confirm ${revokeStats.confirmed}, bheje par confirm nahi ${revokeStats.sent}, fail ${revokeStats.failed}`);
+        for (const [name, s] of Object.entries(revokeStats.byStrategy)) {
+          const errs = Object.entries(s.errors).map(([k, v]) => `${k}×${v}`).join(', ');
+          lines.push(`   • ${name}: ${s.tries} baar, confirm ${s.confirmed}${errs ? `, error: ${errs}` : ''}`);
         }
       }
 

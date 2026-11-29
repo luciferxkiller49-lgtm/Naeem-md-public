@@ -5,6 +5,7 @@ const { downloadMediaMessage } = require('@whiskeysockets/baileys');
 const { tinyBold } = require('../lib/font');
 const { prepareGroupStatus, sendPreparedGroupStatus, createAckCollector } = require('../lib/groupStatus');
 const gcTrace = require('../lib/gcTrace');
+const { getGroupMeta } = require('../lib/groupMeta');
 
 const say = (sock, jid, text) => sock.sendMessage(jid, { text: tinyBold(text) });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -17,14 +18,25 @@ module.exports = [
   {
     name: 'gcstatus',
     aliases: ['groupstatus'],
-    description: 'Post a group status (story): this group, or `all` for every group (owner only)',
+    description: 'Post a group status (story): this group, `all` for every group, or a group number from `list` (owner only)',
     category: 'group',
     async execute(ctx) {
       const { sock, msg, from, args, prefix, isInstanceOwner } = ctx;
       if (!isInstanceOwner) return say(sock, from, '❌ Only the bot owner can use this command.');
 
-      const all = (args[0] || '').toLowerCase() === 'all';
-      const textArgs = all ? args.slice(1) : args;
+      const sub1 = (args[0] || '').toLowerCase();
+      const all = sub1 === 'all';
+      const idx = /^\d+$/.test(sub1) ? parseInt(sub1, 10) : 0; // .gcstatus 3 <text>: list ke 3 number wale group mein
+      const textArgs = all || idx ? args.slice(1) : args;
+
+      // .gcstatus list — groups ki numbered list
+      if (sub1 === 'list') {
+        try {
+          const groups = Object.values(await sock.groupFetchAllParticipating()).sort((a, b) => String(a.subject).localeCompare(String(b.subject)));
+          const lines = groups.slice(0, 80).map((g, i) => `${i + 1}. ${g.subject}`);
+          return sock.sendMessage(from, { text: `📋 Groups (${groups.length}):\n${lines.join('\n')}${groups.length > 80 ? '\n…' : ''}\n\n${prefix}gcstatus <number> <text> — sirf us group mein post` });
+        } catch (e) { return say(sock, from, '❌ Could not fetch your groups list.'); }
+      }
 
       const quoted = msg.message?.extendedTextMessage?.contextInfo?.quotedMessage;
       const target = quoted || msg.message || {};
@@ -36,8 +48,8 @@ module.exports = [
         return say(sock, from,
           `Reply to an image or video, or write some text.\n\n• ${prefix}gcstatus <text> — post in this group\n• ${prefix}gcstatus all <text> — post in every group\n• reply to an image/video with ${prefix}gcstatus`);
       }
-      if (!all && !from.endsWith('@g.us')) {
-        return say(sock, from, `❌ Use this inside a group, or use ${prefix}gcstatus all to post in every group.`);
+      if (!all && !idx && !from.endsWith('@g.us')) {
+        return say(sock, from, `❌ Use this inside a group, or ${prefix}gcstatus all (every group), or ${prefix}gcstatus list then ${prefix}gcstatus <number> <text>.`);
       }
 
       let payload;
@@ -69,6 +81,14 @@ module.exports = [
           for (const g of Object.values(groups)) names.set(g.id, g.subject);
         } catch (err) { return say(sock, from, '❌ Could not fetch your groups list.'); }
         await say(sock, from, `⏳ Posting group status in ${groupIds.length} groups...`);
+      } else if (idx) {
+        try {
+          const groups = Object.values(await sock.groupFetchAllParticipating()).sort((a, b) => String(a.subject).localeCompare(String(b.subject)));
+          const g = groups[idx - 1];
+          if (!g) return say(sock, from, `❌ Group number ${idx} nahi mila. ${prefix}gcstatus list se dekhein.`);
+          groupIds = [g.id];
+          names.set(g.id, g.subject);
+        } catch (err) { return say(sock, from, '❌ Could not fetch your groups list.'); }
       } else {
         groupIds = [from];
       }
@@ -80,6 +100,11 @@ module.exports = [
         for (const gid of groupIds) {
           for (let attempt = 1; attempt <= 2; attempt++) {
             try {
+              // Jis group mein command chalti hai wahan group ki maloomat pehle se cache mein hoti hain — baqi groups ke liye bhi
+              // bhejne se pehle wahi halat bana dete hain (is se in-group aur all/list mein farq nahi rehta)
+              try { await getGroupMeta(sock, gid); } catch (e) { /* na mile to Baileys khud le lega */ }
+              // Experiment: GCSTATUS_FRESH_UPLOAD=1 par har group ke liye media dobara upload (purana tareeka)
+              if (process.env.GCSTATUS_FRESH_UPLOAD === '1') content = await prepareGroupStatus(sock, payload);
               const id = await sendPreparedGroupStatus(sock, gid, content);
               sent.push({ gid, id });
               break;
