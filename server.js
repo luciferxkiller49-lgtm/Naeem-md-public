@@ -9,6 +9,8 @@ const memlog = require('./lib/memlog');
 const fleet = require('./lib/fleet');
 
 const app = express();
+app.use(express.json()); // Dashboard se aane wale data ko read karne ke liye
+app.use('/admin', require('./admin/server')); // Dashboard ko /admin link par chalane ke liye
 app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
