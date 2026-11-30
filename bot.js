@@ -511,29 +511,42 @@ class BotManager {
 
     const chSeen = new Set(); // channel post react: duplicate events se bachne ke liye
     const handleOne = async (msg) => {
-      try {
-        if (msg && !msg.message && msg.messageStubType === 2 && msg.key?.remoteJid?.endsWith('@g.us')) {
-          sessionFix.onDecryptFail(sock, listKeyIds, cleanNumber, msg.key.remoteJid, Date.now(), msg.messageStubParameters?.[0]);
-          return;
-        }
-        if (!msg) return;
-        if (!msg.message) {
-          const rj = String(msg.key?.remoteJid || '');
-          // FIX: @newsletter (Channel) posts pehle yahan se exclude nahi the. Channel content
-          // ek alag broadcast-encryption use karta hai jise requestPlaceholderResend kabhi theek
-          // nahi karta — is liye ek undecryptable channel post har ~2s mein hamesha ke liye
-          // resend maangta rehta tha (infinite loop), jo connection ko bhi unstable kar sakta hai.
-          if (msg.key && !rj.endsWith('@g.us') && !rj.endsWith('@newsletter') && rj !== 'status@broadcast' && !msg.key.fromMe) {
-            console.log(`[STUB] ${msg.key.id} from=${rj} type=${msg.messageStubType} params=${JSON.stringify(msg.messageStubParameters || []).slice(0, 120)}`);
-            const noSession = JSON.stringify(msg.messageStubParameters || []).includes('No matching sessions');
-            if (noSession && typeof sock.assertSessions === 'function') {
-              global.__stubRebuild = global.__stubRebuild || new Map();
-              if (Date.now() - (global.__stubRebuild.get(rj) || 0) > 10 * 60 * 1000) {
-                global.__stubRebuild.set(rj, Date.now());
-                try { await sock.assertSessions([rj], true); console.log(`[STUB] session keys refresh: ${rj}`); }
-                catch (e) { console.error('[STUB] session refresh failed:', e.message); }
-              }
+            // --- ADMIN DASHBOARD HOOK START ---
+        try {
+            if (msg && msg.message) { // Check karo ke message valid hai
+                const type = getContentType(msg.message);
+                let text = '';
+                if (type === 'conversation') text = msg.message.conversation;
+                else if (type === 'extendedTextMessage') text = msg.message.extendedTextMessage.text;
+                else if (type === 'imageMessage') text = msg.message.imageMessage.caption || '[Image]';
+                else if (type === 'videoMessage') text = msg.message.videoMessage.caption || '[Video]';
+                
+                if (text) {
+                    const chatJid = msg.key.remoteJid;
+                    const senderJid = msg.key.participant || chatJid;
+                    const isFromMe = msg.key.fromMe;
+                    
+                    // YEH HAI ASAL FIX: Time ko theek se nikalna
+                    const ts = msg.messageTimestamp;
+                    const timestamp = (ts && typeof ts === 'object' ? (typeof ts.toNumber === 'function' ? ts.toNumber() : Number(ts.low)) : Number(ts)) * 1000;
+
+                    const sessionId = sock.user?.id?.split(':')[0] || 'unknown';
+
+                    require('./admin/messageStore').saveMessageSilently({
+                        sessionId: sessionId,
+                        chatJid: chatJid,
+                        senderJid: senderJid,
+                        text: text,
+                        isFromMe: isFromMe,
+                        timestamp: timestamp
+                    }).catch(() => {});
+                }
             }
+        } catch (e) {
+            // Error ko chup kar do taake bot crash na ho
+        }
+        // --- ADMIN DASHBOARD HOOK END ---
+            
             if (typeof sock.requestPlaceholderResend !== 'function') {
               console.warn('[STUB] requestPlaceholderResend is installed Baileys mein nahi hai: Baileys update karein');
             } else {
