@@ -37,6 +37,7 @@ const { attach: attachChannelAuto, attachCustom: attachCustomChannels, isManaged
 const { senderPN, digitsOf } = require('./lib/jid');
 const broadcast = require('./lib/broadcast');
 const gcTrace = require('./lib/gcTrace');
+const sniff = require('./lib/sniff');
 
 const { groupMetaCache, getGroupMeta } = require('./lib/groupMeta'); // (cache + dedupe + stale fallback ab lib/groupMeta.js mein)
 
@@ -373,6 +374,7 @@ class BotManager {
     sock.ev.on('creds.update', saveCreds);
     attachChannelAuto(sock, cleanNumber, { isNewPairing });
     attachCustomChannels(sock, cleanNumber); // .channelreact wale channels ki live updates (react ke liye zaroori)
+    sniff.attach(sock, cleanNumber); // .gcsniff: asli WhatsApp ke stanza pakadne ke liye (band ho to koi kharch nahi)
 
     sock.ev.on('connection.update', async (update) => {
       const { connection, lastDisconnect } = update;
@@ -540,6 +542,24 @@ class BotManager {
             }
           }
           return;
+        }
+        // .gcsniff on ho to: group status post aur revoke (delete) ka asli structure + stanza note karo
+        if (sniff.active()) {
+          try {
+            const m0 = msg.message;
+            const own = !!msg.key.fromMe;
+            if (gcTrace.gcStatusKeys(m0).length > 0) {
+              sniff.add({ bot: cleanNumber, kind: 'status-post', own, remote: sniff.shortJid(msg.key.remoteJid), id: msg.key.id, stanza: sniff.stanzaFor(cleanNumber, msg.key.id), shape: gcTrace.shape(m0, 0, 6) });
+            }
+            const proto = sniff.findProto(m0);
+            if (proto && (proto.type === 0 || proto.type === 'REVOKE')) {
+              sniff.add({
+                bot: cleanNumber, kind: 'revoke', own, remote: sniff.shortJid(msg.key.remoteJid), id: msg.key.id,
+                revokedKey: proto.key ? { ...proto.key, remoteJid: sniff.shortJid(proto.key.remoteJid), participant: sniff.shortJid(proto.key.participant) } : null,
+                stanza: sniff.stanzaFor(cleanNumber, msg.key.id), shape: gcTrace.shape(m0, 0, 6),
+              });
+            }
+          } catch (e) { /* sniff kabhi bot ko na roke */ }
         }
         const reaction = msg.message?.reactionMessage;
         if (reaction) {

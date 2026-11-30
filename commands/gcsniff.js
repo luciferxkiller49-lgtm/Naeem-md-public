@@ -1,0 +1,55 @@
+// .gcsniff — asli WhatsApp ka group status post/delete ka tareeka pakadna (sirf bot owner)
+const sniff = require('../lib/sniff');
+
+const ago = (t) => { const s = Math.max(0, Math.round((Date.now() - t) / 1000)); return s < 90 ? `${s}s` : `${Math.round(s / 60)}m`; };
+const chunk = (text, n = 3000) => { const out = []; for (let i = 0; i < text.length; i += n) out.push(text.slice(i, i + n)); return out; };
+
+module.exports = [
+  {
+    name: 'gcsniff',
+    aliases: ['gcrecord'],
+    description: 'Asli WhatsApp ka group status post/delete ka tareeka pakadta hai (sirf bot owner)',
+    category: 'group',
+    async execute(ctx) {
+      const { args, prefix, isInstanceOwner, botNumber, reply } = ctx;
+      if (!isInstanceOwner) return reply('❌ This command is only for the bot owner.');
+      const sub = (args[0] || '').toLowerCase();
+
+      if (sub === 'on') {
+        const mins = parseInt(args[1], 10) || 20;
+        sniff.enable(mins);
+        return reply(
+          `🎙️ *Sniff ON* (${mins} minute)\n\n` +
+          `Ab apne *phone* se (jis number par ye bot linked hai) ye 2 kaam karo, ek ke baad ek:\n` +
+          `1️⃣ Kisi group mein (jahan ye bot bhi ho) *pic wala group status* lagao.\n` +
+          `2️⃣ Phir kisi member ka (ya apna) group status *admin ban kar delete* karo.\n\n` +
+          `Uske baad: *${prefix}gcsniff raw* likh kar jo aaye wo mujhe bhej do.`
+        );
+      }
+      if (sub === 'off') { sniff.disable(); return reply('🎙️ Sniff OFF.'); }
+
+      const list = sniff.entries(botNumber);
+      if (sub === 'raw') {
+        if (!list.length) return reply(`📭 Abhi kuch record nahi hua. Pehle ${prefix}gcsniff on, phir phone se status post + delete karo.`);
+        const body = JSON.stringify(list.map((e) => ({ ...e, t: ago(e.t) })), null, 1);
+        const parts = chunk(body);
+        for (let i = 0; i < parts.length; i++) await reply(`🧱 *gcsniff raw ${i + 1}/${parts.length}*\n\`\`\`${parts[i]}\`\`\``);
+        return undefined;
+      }
+
+      const lines = [`🎙️ *GCSNIFF* — ${sniff.active() ? `ON (${sniff.remainingMin()} min baqi)` : 'OFF'}`, ''];
+      if (!list.length) {
+        lines.push(sniff.active() ? 'Abhi tak kuch record nahi hua. Phone se group status post/delete karein.' : `${prefix}gcsniff on likh kar shuru karein.`);
+      } else {
+        for (const e of list.slice(-12)) {
+          const st = e.stanza?.attrs;
+          const enc = e.stanza?.children?.find((c) => c.tag === 'enc')?.attrs;
+          const extra = st ? ` • stanza type=${st.type ?? '-'}${st.edit ? ` edit=${st.edit}` : ''}${enc?.mediatype ? ` mediatype=${enc.mediatype}` : ''}` : ' • (stanza nahi mila)';
+          lines.push(`• ${ago(e.t)} [${e.kind}${e.own ? ' • apna' : ''}${e.strategy ? ` • ${e.strategy}` : ''}]${extra}`);
+        }
+      }
+      lines.push('', `Poora data: ${prefix}gcsniff raw • band: ${prefix}gcsniff off`);
+      return reply(lines.join('\n'));
+    },
+  },
+];
