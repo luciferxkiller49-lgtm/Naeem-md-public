@@ -2,15 +2,34 @@ const express = require('express');
 const path = require('path');
 const { createClient } = require('@libsql/client');
 
-const router = express.Router(); // Express app ki jagah Router use kiya
+const router = express.Router();
 
 const turso = createClient({
   url: process.env.TURSO_DATABASE_URL,
   authToken: process.env.TURSO_AUTH_TOKEN,
 });
 
+// Table automatically banayega jab server start hoga
+(async () => {
+    try {
+        await turso.execute(`
+            CREATE TABLE IF NOT EXISTS chat_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT,
+                chat_jid TEXT,
+                sender_jid TEXT,
+                message_text TEXT,
+                is_from_me BOOLEAN,
+                timestamp INTEGER
+            );
+        `);
+        console.log("✅ Turso Table 'chat_messages' Ready!");
+    } catch (e) {
+        console.error("❌ Turso Table Error:", e.message);
+    }
+})();
+
 router.get('/api/chats', async (req, res) => {
-    // ... (wahi purana code)
     try {
         const result = await turso.execute(`
             SELECT chat_jid, session_id, MAX(timestamp) as last_time, 
@@ -22,7 +41,6 @@ router.get('/api/chats', async (req, res) => {
 });
 
 router.get('/api/messages/:jid', async (req, res) => {
-    // ... (wahi purana code)
     try {
         const result = await turso.execute({
             sql: `SELECT * FROM chat_messages WHERE chat_jid = ? ORDER BY timestamp ASC LIMIT 100`,
@@ -33,11 +51,10 @@ router.get('/api/messages/:jid', async (req, res) => {
 });
 
 router.post('/api/send', async (req, res) => {
-    // ... (wahi purana code)
     try {
         const { jid, text, session_id } = req.body;
         const instance = global.botManager?.instances.get(session_id);
-        if (!instance || !instance.sock) return res.status(404).json({ error: 'Bot offline' });
+        if (!instance || !instance.sock) return res.status(404).json({ error: 'Bot offline ya session nahi mila' });
         await instance.sock.sendMessage(jid, { text });
         res.json({ success: true });
     } catch (e) { res.status(500).json({ error: e.message }); }
@@ -51,4 +68,4 @@ router.get('/', (req, res) => {
     res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
-module.exports = router; // App export ki jagah Router export kiya
+module.exports = router;
