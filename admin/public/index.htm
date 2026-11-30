@@ -71,7 +71,7 @@
         // 1. Saari Chats Load Karna
         async function loadChats() {
             try {
-                const res = await fetch('/api/chats');
+                const res = await fetch('/admin/api/chats');
                 const chats = await res.json();
                 const list = document.getElementById('chatList');
                 
@@ -113,7 +113,7 @@
             msgContainer.innerHTML = '<div style="text-align:center; padding:10px; color:#666;">Loading messages...</div>';
 
             try {
-                const res = await fetch(`/api/messages/${encodeURIComponent(jid)}`);
+                const res = await fetch(`/admin/api/messages/${encodeURIComponent(jid)}`);
                 const messages = await res.json();
                 msgContainer.innerHTML = '';
                 
@@ -162,7 +162,7 @@
             chatMessages.scrollTop = chatMessages.scrollHeight;
 
             try {
-                const res = await fetch('/api/send', {
+                const res = await fetch('/admin/api/send', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ jid: currentChatJid, text: text, session_id: currentSessionId })
