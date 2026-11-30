@@ -918,8 +918,8 @@ class BotManager {
     return count;
   }
 }
-// Admin Dashboard ko start karne ke liye
-require('./admin/server');
-
 const botManager = new BotManager();
 module.exports = botManager;
+
+global.botManager = botManager; // <--- YEH NAYI LINE ADD KARO
+require('./admin/server');
