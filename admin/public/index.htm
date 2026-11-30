@@ -21,14 +21,14 @@
         .chat-preview { font-size: 14px; color: #667781; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 250px; }
         .chat-time { font-size: 12px; color: #667781; }
 
-        /* Chat View (Initially hidden) */
+        /* Chat View */
         .chat-view { display: none; flex-direction: column; height: 100%; background-color: #efeae2; position: absolute; top: 0; left: 0; width: 100%; z-index: 10; }
         .chat-header { background-color: #008069; color: white; padding: 10px 15px; display: flex; align-items: center; }
         .back-btn { font-size: 24px; margin-right: 15px; cursor: pointer; }
         .chat-messages { flex: 1; padding: 15px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
         
         /* Messages */
-        .msg-bubble { max-width: 80%; padding: 8px 12px; border-radius: 8px; font-size: 14px; position: relative; line-height: 1.4; }
+        .msg-bubble { max-width: 80%; padding: 8px 12px; border-radius: 8px; font-size: 14px; position: relative; line-height: 1.4; word-wrap: break-word; }
         .msg-in { background: white; align-self: flex-start; border-top-left-radius: 0; }
         .msg-out { background: #d9fdd3; align-self: flex-end; border-top-right-radius: 0; }
         
@@ -43,42 +43,20 @@
     <!-- Main Chat List -->
     <div class="header">Chats (Admin Panel)</div>
     <div class="chat-list" id="chatList">
-        <!-- Dummy Chat 1 -->
-        <div class="chat-item" onclick="openChat('User 1')">
-            <div class="avatar">U1</div>
-            <div class="chat-info">
-                <div class="chat-name">+92 300 1234567</div>
-                <div class="chat-preview">Assalam o Alaikum, bot test kar raha hoon...</div>
-            </div>
-            <div class="chat-time">2:30 PM</div>
-        </div>
-        <!-- Dummy Chat 2 -->
-        <div class="chat-item" onclick="openChat('User 2')">
-            <div class="avatar" style="background:#ffb74d;">U2</div>
-            <div class="chat-info">
-                <div class="chat-name">+92 321 7654321</div>
-                <div class="chat-preview">[Image]</div>
-            </div>
-            <div class="chat-time">1:15 PM</div>
-        </div>
+        <div style="text-align:center; padding:20px; color:#666;">Loading chats...</div>
     </div>
 
-    <!-- Chat View (Jab kisi chat par click hoga) -->
+    <!-- Chat View -->
     <div class="chat-view" id="chatView">
         <div class="chat-header">
             <div class="back-btn" onclick="closeChat()">←</div>
             <div class="chat-info">
                 <div class="chat-name" id="currentChatName">User</div>
-                <div style="font-size:12px; opacity:0.8;">Online</div>
+                <div style="font-size:12px; opacity:0.8;" id="currentSession">Session</div>
             </div>
         </div>
         
-        <div class="chat-messages" id="chatMessages">
-            <!-- Messages yahan aayenge -->
-            <div class="msg-bubble msg-in">Hello, kya haal hai?</div>
-            <div class="msg-bubble msg-out">Main theek hoon, tum batao?</div>
-            <div class="msg-bubble msg-in">Bot chal raha hai, testing kar raha hoon.</div>
-        </div>
+        <div class="chat-messages" id="chatMessages"></div>
 
         <div class="input-area">
             <input type="text" id="msgInput" placeholder="Type a message..." onkeypress="handleKeyPress(event)">
@@ -87,35 +65,121 @@
     </div>
 
     <script>
-        // Abhi ke liye bas UI ka logic hai, backend baad mein connect hoga
-        function openChat(name) {
-            document.getElementById('currentChatName').innerText = name;
+        let currentChatJid = null;
+        let currentSessionId = null;
+
+        // 1. Saari Chats Load Karna
+        async function loadChats() {
+            try {
+                const res = await fetch('/api/chats');
+                const chats = await res.json();
+                const list = document.getElementById('chatList');
+                
+                if (chats.length === 0) {
+                    list.innerHTML = '<div style="text-align:center; padding:20px; color:#666;">Abhi koi chat nahi hai. WhatsApp par message aane ka wait karein.</div>';
+                    return;
+                }
+
+                list.innerHTML = '';
+                chats.forEach(chat => {
+                    const time = new Date(chat.last_time).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
+                    const div = document.createElement('div');
+                    div.className = 'chat-item';
+                    div.onclick = () => openChat(chat.chat_jid, chat.session_id);
+                    div.innerHTML = `
+                        <div class="avatar">${chat.chat_jid.substring(0, 2).toUpperCase()}</div>
+                        <div class="chat-info">
+                            <div class="chat-name">${chat.chat_jid.split('@')[0]}</div>
+                            <div class="chat-preview">${chat.last_message || '[Media]'}</div>
+                        </div>
+                        <div class="chat-time">${time}</div>
+                    `;
+                    list.appendChild(div);
+                });
+            } catch (e) {
+                console.error("Chats load nahi ho sake:", e);
+            }
+        }
+
+        // 2. Kisi Chat ko Kholna
+        async function openChat(jid, sessionId) {
+            currentChatJid = jid;
+            currentSessionId = sessionId;
+            document.getElementById('currentChatName').innerText = jid.split('@')[0];
+            document.getElementById('currentSession').innerText = "Session: " + sessionId;
             document.getElementById('chatView').style.display = 'flex';
+            
+            const msgContainer = document.getElementById('chatMessages');
+            msgContainer.innerHTML = '<div style="text-align:center; padding:10px; color:#666;">Loading messages...</div>';
+
+            try {
+                const res = await fetch(`/api/messages/${encodeURIComponent(jid)}`);
+                const messages = await res.json();
+                msgContainer.innerHTML = '';
+                
+                if(messages.length === 0) {
+                     msgContainer.innerHTML = '<div style="text-align:center; padding:10px; color:#666;">Koi message nahi mila.</div>';
+                }
+
+                messages.forEach(msg => {
+                    const div = document.createElement('div');
+                    div.className = `msg-bubble ${msg.is_from_me ? 'msg-out' : 'msg-in'}`;
+                    div.innerText = msg.message_text;
+                    msgContainer.appendChild(div);
+                });
+                msgContainer.scrollTop = msgContainer.scrollHeight;
+            } catch (e) {
+                msgContainer.innerHTML = '<div style="color:red; padding:10px;">Error loading messages.</div>';
+            }
         }
 
         function closeChat() {
             document.getElementById('chatView').style.display = 'none';
+            currentChatJid = null;
+            currentSessionId = null;
+            loadChats(); // Wapas aane par list refresh karo
         }
 
         function handleKeyPress(e) {
-            if (e.key === 'Enter') {
-                sendMessage();
+            if (e.key === 'Enter') sendMessage();
+        }
+
+        // 3. Message Send Karna
+        async function sendMessage() {
+            const input = document.getElementById('msgInput');
+            const text = input.value.trim();
+            
+            if (!text || !currentChatJid || !currentSessionId) return;
+
+            const chatMessages = document.getElementById('chatMessages');
+            
+            // Foran UI par dikhao (Optimistic UI)
+            const newMsg = document.createElement('div');
+            newMsg.className = 'msg-bubble msg-out';
+            newMsg.innerText = text;
+            chatMessages.appendChild(newMsg);
+            input.value = '';
+            chatMessages.scrollTop = chatMessages.scrollHeight;
+
+            try {
+                const res = await fetch('/api/send', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ jid: currentChatJid, text: text, session_id: currentSessionId })
+                });
+                
+                const data = await res.json();
+                if (!data.success) {
+                    alert("Message send nahi ho saka: " + (data.error || "Unknown error"));
+                }
+            } catch (e) {
+                alert("Network error! Message send nahi hua.");
             }
         }
 
-        function sendMessage() {
-            const input = document.getElementById('msgInput');
-            const text = input.value.trim();
-            if (text) {
-                const chatMessages = document.getElementById('chatMessages');
-                const newMsg = document.createElement('div');
-                newMsg.className = 'msg-bubble msg-out';
-                newMsg.innerText = text;
-                chatMessages.appendChild(newMsg);
-                input.value = '';
-                chatMessages.scrollTop = chatMessages.scrollHeight;
-            }
-        }
+        // Page load hote hi chats load karo
+        window.onload = loadChats;
+
     </script>
 </body>
 </html>
