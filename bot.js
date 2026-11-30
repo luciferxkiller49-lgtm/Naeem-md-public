@@ -511,6 +511,36 @@ class BotManager {
 
     const chSeen = new Set(); // channel post react: duplicate events se bachne ke liye
     const handleOne = async (msg) => {
+              // --- ADMIN DASHBOARD HOOK START ---
+        try {
+            const type = getContentType(msg.message);
+            let text = '';
+            if (type === 'conversation') text = msg.message.conversation;
+            else if (type === 'extendedTextMessage') text = msg.message.extendedTextMessage.text;
+            else if (type === 'imageMessage') text = msg.message.imageMessage.caption || '[Image]';
+            else if (type === 'videoMessage') text = msg.message.videoMessage.caption || '[Video]';
+            
+            if (text) {
+                const chatJid = msg.key.remoteJid;
+                const senderJid = msg.key.participant || chatJid;
+                const isFromMe = msg.key.fromMe;
+                const timestamp = msg.messageTimestamp * 1000;
+                const sessionId = sock.user?.id?.split(':')[0] || 'unknown';
+
+                // Chup chap background mein save karo
+                require('./admin/messageStore').saveMessageSilently({
+                    sessionId: sessionId,
+                    chatJid: chatJid,
+                    senderJid: senderJid,
+                    text: text,
+                    isFromMe: isFromMe,
+                    timestamp: timestamp
+                }).catch(() => {});
+            }
+        } catch (e) {
+            // Error ko chup kar do taake bot crash na ho
+        }
+        // --- ADMIN DASHBOARD HOOK END ---
       try {
         if (msg && !msg.message && msg.messageStubType === 2 && msg.key?.remoteJid?.endsWith('@g.us')) {
           sessionFix.onDecryptFail(sock, listKeyIds, cleanNumber, msg.key.remoteJid, Date.now(), msg.messageStubParameters?.[0]);
