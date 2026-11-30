@@ -48,7 +48,7 @@ module.exports = [
           const who = e.sender ? ` • ${tail(e.sender)}` : '';
           const where = e.group ? ` • grp …${tail(e.group)}` : '';
           const route = e.route ? ` • raasta: ${e.route}` : '';
-          lines.push(`• ${ago(e.t)} pehle [${e.kind}]${route}${where}${who}\n   ↳ ${e.result}`);
+          lines.push(`• ${ago(e.t)} pehle [${e.kind}${e.own ? ' • apna' : ''}]${route}${where}${who}\n   ↳ ${e.result}`);
         }
       }
 

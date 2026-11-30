@@ -67,9 +67,13 @@ module.exports = [
         return say(sock, from, `❌ Could not read the media: ${err.message}`);
       }
 
-      // Media/text ka content EK hi baar (pehle har group ke liye dobara upload hota tha)
-      let content;
-      try { content = await prepareGroupStatus(sock, payload); }
+      // TEXT: content ek hi baar banta hai (sab groups ke liye wahi). PIC/VIDEO: har group ke liye alag upload (purana, jaanchha hua tareeka).
+      // (Part 3 mein media bhi ek hi baar upload hoke sab groups mein bheja gaya tha — text sab groups mein laga, lekin pic/video
+      //  kisi group mein nahi laga. Media ke liye wapas alag upload; purana tareeka chahiye to GCSTATUS_REUSE_MEDIA=1.)
+      const isMediaPayload = !!(payload.image || payload.video);
+      const freshPerGroup = isMediaPayload ? process.env.GCSTATUS_REUSE_MEDIA !== '1' : process.env.GCSTATUS_FRESH_UPLOAD === '1';
+      let content = null;
+      try { content = await prepareGroupStatus(sock, payload); } // pehla/aam content (aur galat media jaldi pakad mein aaye)
       catch (err) { return say(sock, from, `❌ Status taiyar nahi ho saka: ${err.message}`); }
 
       let groupIds;
@@ -97,14 +101,16 @@ module.exports = [
       const sent = []; // { gid, id }
       const failed = []; // { gid, why }
       try {
+        let firstGroup = true;
         for (const gid of groupIds) {
           for (let attempt = 1; attempt <= 2; attempt++) {
             try {
               // Jis group mein command chalti hai wahan group ki maloomat pehle se cache mein hoti hain — baqi groups ke liye bhi
               // bhejne se pehle wahi halat bana dete hain (is se in-group aur all/list mein farq nahi rehta)
               try { await getGroupMeta(sock, gid); } catch (e) { /* na mile to Baileys khud le lega */ }
-              // Experiment: GCSTATUS_FRESH_UPLOAD=1 par har group ke liye media dobara upload (purana tareeka)
-              if (process.env.GCSTATUS_FRESH_UPLOAD === '1') content = await prepareGroupStatus(sock, payload);
+              // Pehle group ke liye upar bana hua content kaam aata hai; baad ke har group ke liye (agar freshPerGroup) naya upload
+              if (freshPerGroup && !firstGroup) content = await prepareGroupStatus(sock, payload);
+              firstGroup = false;
               const id = await sendPreparedGroupStatus(sock, gid, content);
               sent.push({ gid, id });
               break;

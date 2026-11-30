@@ -589,16 +589,22 @@ class BotManager {
         // Group status (story) kabhi group ke naam se aata hai, kabhi status@broadcast par. Pehle status@broadcast wale
         // seedha return ho jate the (sirf statusView), is liye antistatus unhe kabhi dekhta hi nahi tha.
         // Ab agar us message mein group ka JID mil jaye to usi group ke guard se guzarta hai.
-        if (from === 'status@broadcast' && gcTrace.gcStatusKeys(msg.message).length > 0 && !msg.key.fromMe) {
-          const gj = gcTrace.groupJidFromStatus(msg);
-          gcTrace.add({
-            kind: 'route', route: 'status@broadcast', group: gj || null, sender: msg.key.participant || msg.key.participantAlt || null,
-            result: gj ? 'group JID mil gaya — us group ke guard se guzara' : 'group JID message mein nahi mila — guard nahi chal sakta',
-            shape: gcTrace.shape(msg.message),
-          });
-          if (gj) from = gj;
-        } else if (from.endsWith('@g.us') && !msg.key.fromMe && gcTrace.gcStatusKeys(msg.message).length > 0) {
-          gcTrace.add({ kind: 'route', route: 'group', group: from, sender: msg.key.participant || msg.key.participantAlt || null, result: 'group chat mein aaya', shape: gcTrace.shape(msg.message) });
+        if (gcTrace.gcStatusKeys(msg.message).length > 0) {
+          // own = ye status is hi account ne (maslan phone se) lagaya — guard to nahi chalta, lekin uska structure .gcdiag raw mein
+          // dikhta hai (phone ke bheje media status ka structure hamare bheje se milane ke liye)
+          const own = !!msg.key.fromMe;
+          const who = msg.key.participant || msg.key.participantAlt || null;
+          if (from === 'status@broadcast') {
+            const gj = gcTrace.groupJidFromStatus(msg);
+            gcTrace.add({
+              kind: 'route', route: 'status@broadcast', own, group: gj || null, sender: who,
+              result: own ? 'apna status (phone se)' : gj ? 'group JID mil gaya — us group ke guard se guzara' : 'group JID message mein nahi mila — guard nahi chal sakta',
+              shape: gcTrace.shape(msg.message),
+            });
+            if (gj && !own) from = gj;
+          } else if (from.endsWith('@g.us')) {
+            gcTrace.add({ kind: 'route', route: 'group', own, group: from, sender: who, result: own ? 'apna status (phone se)' : 'group chat mein aaya', shape: gcTrace.shape(msg.message) });
+          }
         }
         const isGroup = from.endsWith('@g.us');
         const sender = isGroup ? (msg.key.participant || from) : from;
