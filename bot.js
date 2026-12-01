@@ -654,7 +654,11 @@ class BotManager {
 
         if (from === 'status@broadcast') {
           const gm = msg.message?.groupStatusMessageV2 || msg.message?.groupStatusMessage;
-          if (gm) {
+          // FIX: ye unconditionally (har group status par, har group mein) log karta tha.
+          // lib/antifeatures.js mein isi tarah ki diagnostic line pehle se GCSTATUS_DEBUG
+          // flag ke peeche hai — isay bhi usi flag ke sath consistent kar diya, taake
+          // default mein chup rahe, zaroorat par GCSTATUS_DEBUG=1 se wapas chalu ho jaye.
+          if (gm && process.env.GCSTATUS_DEBUG === '1') {
             console.log(`[GCSTATUS-DIAG] group status via status@broadcast — participant=${msg.key.participant} participantAlt=${msg.key.participantAlt} fromMe=${msg.key.fromMe} remoteJidAlt=${msg.key.remoteJidAlt}`);
           }
         }
