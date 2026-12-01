@@ -2,6 +2,15 @@
 const sniff = require('../lib/sniff');
 
 const ago = (t) => { const s = Math.max(0, Math.round((Date.now() - t) / 1000)); return s < 90 ? `${s}s` : `${Math.round(s / 60)}m`; };
+// shape ko chhota karo: sirf keys (gehrai 2 tak), bhari/bekar fields hata kar — taake message WhatsApp mein kate bina copy ho sake
+const NOISE = new Set(['interactiveAnnotations', 'scanLengths', 'annotations', 'jpegThumbnail', 'fileSha256', 'fileEncSha256', 'mediaKey', 'directPath', 'url', 'fileLength', 'mediaKeyTimestamp', 'height', 'width', 'scansSidecar', 'midQualityFileSha256', 'thumbnailDirectPath', 'thumbnailSha256', 'mimetype']);
+const brief = (o, d = 0) => {
+  if (!o || typeof o !== 'object') return o;
+  if (d >= 3) return '{…}';
+  const out = {};
+  for (const [k, v] of Object.entries(o)) { if (!NOISE.has(k)) out[k] = brief(v, d + 1); }
+  return out;
+};
 const chunk = (text, n = 3000) => { const out = []; for (let i = 0; i < text.length; i += n) out.push(text.slice(i, i + n)); return out; };
 
 module.exports = [
@@ -33,8 +42,8 @@ module.exports = [
         // Sirf asli (phone ya doosre members ke) group status post/delete — bot ke apne bheje aur unke echo nahi. Ek chhota message.
         const ph = sniff.phoneEntries(botNumber);
         if (!ph.length) return reply(`📭 Phone wala koi group status post/delete record nahi hua.\n\nPehle ${prefix}gcsniff on likho, phir *phone se* (is bot wale number se) pic wala group status lagao aur dobara admin ban kar delete karo, phir ${prefix}gcsniff phone.`);
-        const compact = ph.map((e) => ({ t: ago(e.t), kind: e.kind, own: e.own, stanza: e.stanza, revokedKey: e.revokedKey, shape: e.shape }));
-        const body = JSON.stringify(compact, null, 1);
+        const compact = ph.slice(-4).map((e) => ({ t: ago(e.t), kind: e.kind, own: e.own, stanza: e.stanza, revokedKey: e.revokedKey, shape: brief(e.shape) }));
+        const body = JSON.stringify(compact);
         const parts = chunk(body);
         for (let i = 0; i < parts.length; i++) await reply(`📱 *gcsniff phone ${i + 1}/${parts.length}* (${ph.length} event)\n\`\`\`${parts[i]}\`\`\``);
         return undefined;
