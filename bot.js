@@ -2,9 +2,11 @@ const {
   default: makeWASocket,
   DisconnectReason,
   fetchLatestBaileysVersion,
+  makeInMemoryStore,
   getContentType
 } = require('@whiskeysockets/baileys');
 const { Boom } = require('@hapi/boom');
+const NodeCache = require('node-cache');
 const { signedSock } = require('./lib/signature');
 const { buildConnectMessage } = require('./lib/connectMessage');
 const config = require('./config');
@@ -33,13 +35,17 @@ const { botIsAdmin, senderIsAdmin } = require('./lib/groupUtil');
 const { cacheMessage, handleAntidelete } = require('./lib/antidel');
 const { handleAntiedit } = require('./lib/antiedit');
 const { handleChatbot } = require('./lib/chatbot');
-const { attach: attachChannelAuto, attachCustom: attachCustomChannels, isManaged: channelAutoManaged } = require('./lib/channelAuto');
-const { senderPN, digitsOf } = require('./lib/jid');
-const broadcast = require('./lib/broadcast');
-const gcTrace = require('./lib/gcTrace');
-const sniff = require('./lib/sniff');
+const { attach: attachChannelAuto } = require('./lib/channelAuto');
 
-const { groupMetaCache, getGroupMeta } = require('./lib/groupMeta'); // (cache + dedupe + stale fallback ab lib/groupMeta.js mein)
+const groupMetaCache = new NodeCache({ stdTTL: 300, checkperiod: 120, useClones: false });
+async function getGroupMeta(sock, jid) {
+  let meta = groupMetaCache.get(jid);
+  if (!meta) {
+    meta = await sock.groupMetadata(jid);
+    groupMetaCache.set(jid, meta);
+  }
+  return meta;
+}
 
 let BAILEYS_VERSION = 'unknown';
 try {
@@ -50,11 +56,6 @@ const BAILEYS_MAJOR = parseInt(BAILEYS_VERSION, 10) || 6;
 console.log(`[BOT-MGR] Baileys version: ${BAILEYS_VERSION}`);
 
 const MAX_MSG_AGE_SEC = parseInt(process.env.MAX_MSG_AGE_SEC || '90', 10);
-// View-once ka auto-save ab default band (har message par Mongo/CPU kharch hota tha). Sirf .nice / .vv par kaam hota hai.
-// Purana auto-save chahiye to Config Var: VIEWONCE_AUTOSAVE=1
-const VIEWONCE_AUTOSAVE = process.env.VIEWONCE_AUTOSAVE === '1';
-// Command par reaction: off = koi nahi | done = sirf aakhir mein ✅/❌ (default) | all = pehle ⏳ phir ✅/❌
-const CMD_REACT = String(process.env.CMD_REACT || 'done').toLowerCase();
 function msgAgeSec(msg) {
   const ts = msg.messageTimestamp;
   const n = ts && typeof ts === 'object' ? (typeof ts.toNumber === 'function' ? ts.toNumber() : Number(ts.low)) : Number(ts);
@@ -83,7 +84,6 @@ class BotManager {
     this.pairStart = new Map();
     this.reconnectTimers = new Map();
     this.pairingPromises = new Map();
-    this.swaps = new Map(); // number -> naya (abhi tak promote na hua) pairing: { token, docId, sock, instanceData, auth, startedAt }
   }
 
   async init(db) {
@@ -120,156 +120,26 @@ class BotManager {
   }
 
   async addInstance(number) {
-    if (config.APP_ID_MISSING) throw new Error('Is server par APP_ID set nahi, koi doosra server select karein.');
     const cleanNumber = String(number).replace(/[^0-9]/g, '');
 
-    // Number pehle se linked hai (kisi bhi server par)? To "replace" mode: naya connection (naya code) banta hai, aur purani
-    // connection tab tak waise hi chalti rehti hai jab tak naya sach mein connect na ho jaye. Naya connect hote hi purani band.
-    // (PAIR_REPLACE=0 Config Var se purana tareeka wapas aa jata hai.)
-    let linkedDoc = null;
-    try {
-      linkedDoc = await this.sessionsCol.findOne({ _id: cleanNumber }, { projection: { appId: 1, 'creds.registered': 1, 'creds.me.id': 1 } });
-    } catch (e) { /* check fail ho to normal pairing */ }
-    const alreadyLinked = !!(linkedDoc && (linkedDoc.creds?.registered || linkedDoc.creds?.me?.id));
-    const replacing = alreadyLinked && process.env.PAIR_REPLACE !== '0';
-    const onThisNode = this.instances.has(cleanNumber) || (!!linkedDoc && String(linkedDoc.appId) === String(config.APP_ID));
-
-    if (capacity.isFull() && !(replacing && onThisNode)) {
+    if (capacity.isFull()) {
       throw new Error(`Node #${config.APP_ID} has reached maximum capacity (${config.MAX_LIMIT}).`);
     }
 
     const inFlight = this.pairingPromises.get(cleanNumber);
     if (inFlight) return inFlight;
 
-    const p = this.startInstance(cleanNumber, true, replacing ? { swap: true } : {}).finally(() => {
+    const p = this.startInstance(cleanNumber, true).finally(() => {
       this.pairingPromises.delete(cleanNumber);
     });
     this.pairingPromises.set(cleanNumber, p);
     return p;
   }
 
-  // ---- Naya pairing (replace mode) ke madadgar ----
-
-  /** Adhoora naya-pairing (agar tha) saaf: sirf pending doc/socket, purani asli connection ko haath nahi lagata */
-  async _abortSwap(number, token, sock, auth) {
-    const cur = this.swaps.get(number);
-    if (cur && (!token || cur.token === token)) this.swaps.delete(number);
-    const key = `${number}~new`;
-    const t = this.reconnectTimers.get(key);
-    if (t) { clearTimeout(t); this.reconnectTimers.delete(key); }
-    this.retries.delete(key);
-    this.pairStart.delete(key);
-    try { sock?.ev?.removeAllListeners?.(); } catch (e) {}
-    try { sock?.end?.(new Error('Naya pairing band')); } catch (e) {}
-    try { await auth?.deleteSession?.(); } catch (e) {}
-  }
-
-  async cancelSwap(number) {
-    const cur = this.swaps.get(number);
-    if (cur) await this._abortSwap(number, cur.token, cur.sock, cur.auth);
-    // koi purana bacha hua pending doc bhi (restart/crash ke baad) — taake naya pairing bilkul fresh shuru ho
-    try { await this.sessionsCol.deleteOne({ _id: `${number}~new`, appId: String(config.APP_ID) }); } catch (e) {}
-  }
-
-  /** Purani connection band: Mongo likhna band, WhatsApp se logout (linked device list se hat jaye), socket end */
-  async _retireInstance(old, number) {
-    try { old.auth?.freeze?.(); } catch (e) {}
-    try { old.sock?.ev?.removeAllListeners?.(); } catch (e) {}
-    const t = this.reconnectTimers.get(number);
-    if (t) { clearTimeout(t); this.reconnectTimers.delete(number); }
-    this.retries.delete(number);
-    this.pairStart.delete(number);
-    if (this.instances.get(number) === old) this.instances.delete(number);
-    try {
-      await Promise.race([
-        Promise.resolve(old.sock?.logout?.()),
-        new Promise((r) => setTimeout(r, 8000)),
-      ]);
-    } catch (e) { /* purani connection pehle se kharab thi — logout na ho paya, neeche end() */ }
-    try { old.sock?.end?.(new Error('Naye connection se replace')); } catch (e) {}
-    old.status = 'disconnected';
-  }
-
-  /** Naya connection (pending) sach mein connect ho gaya: asli doc badlo, purani connection band karo */
-  async _promoteSwap(number, token, instanceData) {
-    const cur = this.swaps.get(number);
-    if (!cur || cur.token !== token) throw new Error('Ye naya pairing ab replace ho chuka hai');
-
-    const old = this.instances.get(number);
-    const oldHere = old && old.sock !== instanceData.sock ? old : null;
-    if (oldHere) { try { oldHere.auth?.freeze?.(); } catch (e) {} } // uski likhai pehle band (naye doc ko dirty na kare)
-
-    let prevApp = null;
-    try {
-      const prev = await this.sessionsCol.findOne({ _id: number }, { projection: { appId: 1 } });
-      prevApp = prev ? String(prev.appId) : null;
-    } catch (e) {}
-
-    await instanceData.auth.promoteTo(number); // yahan fail ho to asli doc waise hi rehta hai (caller abort karega)
-
-    this.instances.set(number, instanceData);
-    this.swaps.delete(number);
-    const key = `${number}~new`;
-    const t = this.reconnectTimers.get(key);
-    if (t) { clearTimeout(t); this.reconnectTimers.delete(key); }
-    this.retries.delete(key);
-    this.pairStart.delete(key);
-
-    // naya link: connect message dobara, aur developer wala default menu
-    try { await store.setInstanceSettings(number, { connectedMsgSent: false }); } catch (e) {}
-    if (process.env.KEEP_MENU_ON_RELINK !== '1') { try { await store.clearMenuMedia(number); } catch (e) {} }
-
-    if (oldHere) await this._retireInstance(oldHere, number);
-    if (prevApp && prevApp !== String(config.APP_ID)) {
-      try { await this._requestDrop(number, prevApp); } catch (e) { console.error('[PAIR] drop request fail:', e.message); }
-    }
-    console.log(`[PAIR] +${number}: naya connection active ho gaya${oldHere ? ', purani connection band' : prevApp && prevApp !== String(config.APP_ID) ? `, Node #${prevApp} ko purani band karne ko kaha` : ''}.`);
-  }
-
-  /** Doosre server (jahan purani connection thi) ko batana ke us number ki purani connection band kare */
-  async _requestDrop(number, toAppId) {
-    if (!store.collection) return;
-    await store.collection.updateOne(
-      { _id: `drop:${number}` },
-      { $set: { to: String(toAppId), number, status: 'pending', at: Date.now() } },
-      { upsert: true }
-    );
-  }
-
-  /** pairRouter worker isse chalata hai: agar ye number ab Mongo mein kisi doosre node ka ho chuka hai to yahan ki purani connection band */
-  async dropInstance(number) {
-    const n = String(number).replace(/[^0-9]/g, '');
-    const old = this.instances.get(n);
-    if (!old) return false;
-    const doc = await this.sessionsCol.findOne({ _id: n }, { projection: { appId: 1 } });
-    if (!doc || String(doc.appId) === String(config.APP_ID)) return false; // ab bhi hamara hai — kuch band nahi
-    await this._retireInstance(old, n);
-    capacity.setCount(this.getActiveCount());
-    console.log(`[PAIR] +${n}: Node #${doc.appId} par naya connection ban gaya, yahan ki purani connection band.`);
-    return true;
-  }
-
-  async startInstance(number, isNewPairing = false, opts = {}) {
+  async startInstance(number, isNewPairing = false) {
     const cleanNumber = String(number).replace(/[^0-9]/g, '');
 
-    // replace mode: naya connection alag "pending" doc/socket par banta hai, purana (this.instances mein) tab tak chalta rehta hai
-    const swapMode = !!opts.swap;
-    let swapActive = swapMode; // promote hone tak true
-    const swapKey = `${cleanNumber}~new`;
-    let key = swapMode ? swapKey : cleanNumber; // timers/retries/pairStart ki key
-    let swapToken = opts.token || null;
-
-    if (swapMode) {
-      if (isNewPairing) {
-        await this.cancelSwap(cleanNumber); // pehle ka adhoora naya-pairing (agar tha)
-        swapToken = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      } else {
-        const cur = this.swaps.get(cleanNumber);
-        if (!cur || cur.token !== swapToken) return null; // cancel/replace ho chuka, ye purana reconnect hai
-      }
-    }
-
-    const existing = swapMode ? null : this.instances.get(cleanNumber);
+    const existing = this.instances.get(cleanNumber);
     if (existing && !isNewPairing && (existing.status === 'connecting' || existing.status === 'online')) {
       return existing;
     }
@@ -285,7 +155,7 @@ class BotManager {
       this.instances.delete(cleanNumber);
     }
 
-    if (isNewPairing && !swapMode) {
+    if (isNewPairing) {
       try {
         const other = await this.sessionsCol.findOne({ _id: cleanNumber }, { projection: { appId: 1 } });
         if (other && String(other.appId) !== String(config.APP_ID)) {
@@ -301,13 +171,11 @@ class BotManager {
       } catch (e) { console.error('[PAIR] stale link check failed:', e.message); }
     }
 
-    const auth = await useMongoDBAuthState(
+    const { state, saveCreds, deleteSession, listKeyIds } = await useMongoDBAuthState(
       this.sessionsCol,
       cleanNumber,
-      config.APP_ID,
-      swapMode ? swapKey : undefined
+      config.APP_ID
     );
-    const { state, saveCreds, deleteSession, listKeyIds } = auth;
 
     const version = await getWaVersion();
 
@@ -331,26 +199,13 @@ class BotManager {
       sock,
       number: cleanNumber,
       status: 'connecting',
-      pairingCode: null,
-      auth
+      pairingCode: null
     };
-    if (swapMode) {
-      // naya connection abhi "pending": this.instances mein purani connection waise hi rehti hai
-      const prevSwap = this.swaps.get(cleanNumber);
-      this.swaps.set(cleanNumber, { token: swapToken, docId: swapKey, sock, instanceData, auth, startedAt: prevSwap?.startedAt || Date.now() });
-    } else {
-      this.instances.set(cleanNumber, instanceData);
-    }
+    this.instances.set(cleanNumber, instanceData);
 
     if (isNewPairing) {
-      this.pairStart.set(key, Date.now());
-      if (!swapMode) {
-        try { await store.setInstanceSettings(cleanNumber, { connectedMsgSent: false }); } catch (e) {}
-        // Naye link par developer ka default menu dp/video apne aap lagta hai (user chahe to .setbotdp se apna laga le).
-        // Purana apna menu dp bhi rakhna ho to Config Var: KEEP_MENU_ON_RELINK=1
-        if (process.env.KEEP_MENU_ON_RELINK !== '1') { try { await store.clearMenuMedia(cleanNumber); } catch (e) {} }
-      }
-      // replace mode mein ye sab (connect message, menu default) naya connect hone par _promoteSwap mein hota hai
+      this.pairStart.set(cleanNumber, Date.now());
+      try { await store.setInstanceSettings(cleanNumber, { connectedMsgSent: false }); } catch (e) {}
     }
 
     let pairingPromise = null;
@@ -373,8 +228,6 @@ class BotManager {
 
     sock.ev.on('creds.update', saveCreds);
     attachChannelAuto(sock, cleanNumber, { isNewPairing });
-    attachCustomChannels(sock, cleanNumber); // .channelreact wale channels ki live updates (react ke liye zaroori)
-    sniff.attach(sock, cleanNumber); // .gcsniff: asli WhatsApp ke stanza pakadne ke liye (band ho to koi kharch nahi)
 
     sock.ev.on('connection.update', async (update) => {
       const { connection, lastDisconnect } = update;
@@ -383,23 +236,10 @@ class BotManager {
         instanceData.status = 'connecting';
       }
 
-      if (connection === 'open' && swapActive) {
-        // Naya connection sach mein connect: asli doc isko do, purani connection (is ya doosre server par) band karo
-        try {
-          await this._promoteSwap(cleanNumber, swapToken, instanceData);
-          swapActive = false;
-          key = cleanNumber;
-        } catch (e) {
-          console.error(`[PAIR] +${cleanNumber}: naya connection promote nahi ho saka, purani connection waise hi rahegi:`, e.message);
-          await this._abortSwap(cleanNumber, swapToken, sock, auth);
-          return;
-        }
-      }
-
       if (connection === 'open') {
         instanceData.status = 'online';
         console.log(`[BOT-MGR] WhatsApp connected successfully for +${cleanNumber} on Node #${config.APP_ID}`);
-        broadcast.startPolling(sock, cleanNumber);
+        require('./lib/broadcast').startPolling(sock, cleanNumber);
         if (!apiPoolNotifierSet) {
           apiPoolNotifierSet = true;
           apiPool.setNotifier(async (text) => { await sock.sendMessage(`${config.OWNER_NUMBER}@s.whatsapp.net`, { text }); });
@@ -440,39 +280,16 @@ class BotManager {
 
       if (connection === 'close') {
         instanceData.status = 'disconnected';
-        broadcast.stopPolling(cleanNumber); // band connection par timer nahi chalna chahiye (reconnect par 'open' dobara shuru karega)
         const statusCode = (lastDisconnect?.error instanceof Boom)
           ? lastDisconnect.error.output?.statusCode
           : null;
 
         const loggedOut = statusCode === DisconnectReason.loggedOut;
         const paired = !!(sock.authState.creds.registered || sock.authState.creds.me?.id);
-        const giveUp = !loggedOut && shouldGiveUp({ paired, statusCode, pairStartedAt: this.pairStart.get(key) });
+        const giveUp = !loggedOut && shouldGiveUp({ paired, statusCode, pairStartedAt: this.pairStart.get(cleanNumber) });
         const forbidden = statusCode === 403;
         const shouldReconnect = !loggedOut && !forbidden && !giveUp;
-        console.warn(`[BOT-MGR] Connection closed for +${cleanNumber}${swapActive ? ' (naya pairing)' : ''} (reason: ${statusCode}). Reconnect: ${shouldReconnect}`);
-
-        if (swapActive) {
-          // Naya (abhi pending) connection ka maamla: purani asli connection (this.instances mein) ko bilkul nahi chhoona
-          const swapRec = this.swaps.get(cleanNumber);
-          const tooLong = swapRec && Date.now() - swapRec.startedAt > 10 * 60 * 1000;
-          if (shouldReconnect && !tooLong && swapRec && swapRec.token === swapToken) {
-            const attempt = (this.retries.get(key) || 0) + 1;
-            this.retries.set(key, attempt);
-            const tok = swapToken;
-            const timer = setTimeout(() => {
-              this.reconnectTimers.delete(key);
-              this.startInstance(cleanNumber, false, { swap: true, token: tok }).catch((err) => {
-                console.error(`[BOT-MGR] Naye pairing ka reconnect fail +${cleanNumber}:`, err.message);
-              });
-            }, nextDelay(attempt, statusCode));
-            this.reconnectTimers.set(key, timer);
-          } else {
-            console.log(`[PAIR] +${cleanNumber}: naya pairing mukammal nahi hua — purani connection waise hi chal rahi hai.`);
-            await this._abortSwap(cleanNumber, swapToken, sock, auth);
-          }
-          return;
-        }
+        console.warn(`[BOT-MGR] Connection closed for +${cleanNumber} (reason: ${statusCode}). Reconnect: ${shouldReconnect}`);
 
         if (shouldReconnect) {
           const attempt = (this.retries.get(cleanNumber) || 0) + 1;
@@ -509,7 +326,6 @@ class BotManager {
       }
     });
 
-    const chSeen = new Set(); // channel post react: duplicate events se bachne ke liye
     const handleOne = async (msg) => {
       try {
         if (msg && !msg.message && msg.messageStubType === 2 && msg.key?.remoteJid?.endsWith('@g.us')) {
@@ -543,24 +359,6 @@ class BotManager {
           }
           return;
         }
-        // .gcsniff on ho to: group status post aur revoke (delete) ka asli structure + stanza note karo
-        if (sniff.active()) {
-          try {
-            const m0 = msg.message;
-            const own = !!msg.key.fromMe;
-            if (gcTrace.gcStatusKeys(m0).length > 0) {
-              sniff.add({ bot: cleanNumber, kind: 'status-post', own, remote: sniff.shortJid(msg.key.remoteJid), id: msg.key.id, stanza: sniff.stanzaFor(cleanNumber, msg.key.id), shape: gcTrace.shape(m0, 0, 6) });
-            }
-            const proto = sniff.findProto(m0);
-            if (proto && (proto.type === 0 || proto.type === 'REVOKE')) {
-              sniff.add({
-                bot: cleanNumber, kind: 'revoke', own, remote: sniff.shortJid(msg.key.remoteJid), id: msg.key.id,
-                revokedKey: proto.key ? { ...proto.key, remoteJid: sniff.shortJid(proto.key.remoteJid), participant: sniff.shortJid(proto.key.participant) } : null,
-                stanza: sniff.stanzaFor(cleanNumber, msg.key.id), shape: gcTrace.shape(m0, 0, 6),
-              });
-            }
-          } catch (e) { /* sniff kabhi bot ko na roke */ }
-        }
         const reaction = msg.message?.reactionMessage;
         if (reaction) {
           if (msg.key?.fromMe && reaction.text === NICE_EMOJI && reaction.key?.id) {
@@ -569,8 +367,8 @@ class BotManager {
           }
           return;
         }
-        const wasViewOnce = viewOnceCache.record(msg);
-        if (wasViewOnce && !msg.key?.fromMe && VIEWONCE_AUTOSAVE) {
+        viewOnceCache.record(msg);
+        if (!msg.key?.fromMe && process.env.VIEWONCE_AUTOSAVE !== '0') {
           setTimeout(() => {
             require('./commands/nice').saveById(sock, msg.key.id)
               .then((ok) => { if (ok) console.log(`[AUTOSAVE] ${msg.key.id} self chat mein save`); })
@@ -580,17 +378,10 @@ class BotManager {
         if (msg.key?.remoteJid?.endsWith('@newsletter')) {
           try {
             const cs = await store.getInstanceSettings(cleanNumber);
-            const chJid = msg.key.remoteJid;
-            // FIX: channel post ki asli id `key.server_id` mein hoti hai (pehle `msg.newsletterServerId` tha jo kabhi aata hi nahi tha)
-            if (Array.isArray(cs.channelReact) && cs.channelReact.includes(chJid) && !channelAutoManaged(chJid) && msgAgeSec(msg) <= 120) {
-              const serverId = msg.key.server_id || msg.newsletter_server_id || msg.newsletterServerId || msg.key.id;
-              const dupKey = `${chJid}:${serverId}`;
-              if (!chSeen.has(dupKey)) {
-                chSeen.add(dupKey);
-                if (chSeen.size > 200) chSeen.delete(chSeen.values().next().value);
-                console.log(`[CHREACT] post ${serverId} in ${chJid}`);
-                await sock.newsletterReactMessage(chJid, String(serverId), require('./lib/channelTools').CHANNEL_REACT_EMOJI).catch((e) => console.error('[CHREACT] failed:', e.message));
-              }
+            if (Array.isArray(cs.channelReact) && cs.channelReact.includes(msg.key.remoteJid)) {
+              const serverId = msg.newsletterServerId || msg.key.id;
+              console.log(`[CHREACT] post ${msg.newsletterServerId || msg.key.id} in ${msg.key.remoteJid}`);
+              await sock.newsletterReactMessage(msg.key.remoteJid, String(serverId), require('./lib/channelTools').CHANNEL_REACT_EMOJI).catch((e) => console.error('[CHREACT] failed:', e.message));
             }
           } catch (e) { /* reaction fail ho to bhi bot chalta rahe */ }
           return;
@@ -605,26 +396,6 @@ class BotManager {
           if (!pn) { try { pn = await sock.signalRepository?.lidMapping?.getPNForLID?.(from); } catch (e) {} }
           if (!pn && msg.key.fromMe && sock.user?.id) pn = sock.user.id;
           if (pn) from = `${pn.split('@')[0].split(':')[0]}@s.whatsapp.net`;
-        }
-        // Group status (story) kabhi group ke naam se aata hai, kabhi status@broadcast par. Pehle status@broadcast wale
-        // seedha return ho jate the (sirf statusView), is liye antistatus unhe kabhi dekhta hi nahi tha.
-        // Ab agar us message mein group ka JID mil jaye to usi group ke guard se guzarta hai.
-        if (gcTrace.gcStatusKeys(msg.message).length > 0) {
-          // own = ye status is hi account ne (maslan phone se) lagaya — guard to nahi chalta, lekin uska structure .gcdiag raw mein
-          // dikhta hai (phone ke bheje media status ka structure hamare bheje se milane ke liye)
-          const own = !!msg.key.fromMe;
-          const who = msg.key.participant || msg.key.participantAlt || null;
-          if (from === 'status@broadcast') {
-            const gj = gcTrace.groupJidFromStatus(msg);
-            gcTrace.add({
-              kind: 'route', route: 'status@broadcast', own, group: gj || null, sender: who,
-              result: own ? 'apna status (phone se)' : gj ? 'group JID mil gaya — us group ke guard se guzara' : 'group JID message mein nahi mila — guard nahi chal sakta',
-              shape: gcTrace.shape(msg.message),
-            });
-            if (gj && !own) from = gj;
-          } else if (from.endsWith('@g.us')) {
-            gcTrace.add({ kind: 'route', route: 'group', own, group: from, sender: who, result: own ? 'apna status (phone se)' : 'group chat mein aaya', shape: gcTrace.shape(msg.message) });
-          }
         }
         const isGroup = from.endsWith('@g.us');
         const sender = isGroup ? (msg.key.participant || from) : from;
@@ -645,16 +416,13 @@ class BotManager {
           return;
         }
 
-        if (instanceSettings.antideleteOn) cacheMessage(msg, botNumber);
+        if (instanceSettings.antideleteOn) cacheMessage(msg);
 
-        // FIX: sender ka asli phone number (LID chats mein bhi). Pehle `participantPn` dekha jata tha jo Baileys 7 mein nahi aata,
-        // is liye LID groups/DMs mein owner/developer/sudo/ban ke faisle galat hote the.
-        const senderDigits0 = await senderPN(sock, msg);
-        // ban/sudo list mein purani entries LID digits ki bhi ho sakti hain — dono tarah match karte hain
-        const senderIds = new Set([senderDigits0, digitsOf(msg.key.participant), isGroup ? '' : digitsOf(msg.key.remoteJid)].filter(Boolean));
-        const inList = (list) => Array.isArray(list) && list.some((j) => senderIds.has(digitsOf(j)));
+        const rawSender = isMe ? sock.user?.id : (msg.key.participantPn || msg.key.participant || msg.key.remoteJid);
+        const senderDigits0 = rawSender ? rawSender.split('@')[0].split(':')[0].replace(/[^0-9]/g, '') : '';
+        const senderClean = senderDigits0 ? `${senderDigits0}@s.whatsapp.net` : null;
 
-        if (!isMe && inList(instanceSettings.banList)) return;
+        if (!isMe && senderClean && (instanceSettings.banList || []).includes(senderClean)) return;
 
         const sideEffects = [];
         if (instanceSettings.autoReact && !isMe) {
@@ -666,8 +434,7 @@ class BotManager {
         }
         if (instanceSettings.afk && isGroup && !isMe) {
           const mentions = msg.message.extendedTextMessage?.contextInfo?.mentionedJid || [];
-          const myIds = [botNumber, digitsOf(sock.user?.lid)].filter(Boolean); // LID groups mein mention bot ki LID par aati hai
-          if (mentions.some((m) => myIds.includes(digitsOf(m)))) {
+          if (mentions.some((m) => m.replace(/[^0-9]/g, '') === botNumber)) {
             sideEffects.push(sock.sendMessage(from, { text: `💤 AFK: ${instanceSettings.afkReason || 'Away right now'}` }).catch(() => {}));
           }
         }
@@ -698,7 +465,7 @@ class BotManager {
 
         if (isGroup) {
           const gs = await store.getGroupSettings(from);
-          const guardOn = !!(gs.antilink || gs.antivoice || gs.antisticker || gs.antivideo || gs.antipic || gs.antigcstatus || gs.antimention || antigcstatusFresh.isOn(from));
+          const guardOn = !!(gs.antilink || gs.antivoice || gs.antisticker || gs.antivideo || gs.antigcstatus || gs.antimention || antigcstatusFresh.isOn(from));
 
           if (guardOn || wantsCmd) {
             try {
@@ -746,7 +513,7 @@ class BotManager {
         const cmd = registry.find(trigger);
         if (!cmd) return;
 
-        const senderDigits = senderDigits0; // asli phone number (upar senderPN se)
+        const senderDigits = sender.split('@')[0].split(':')[0].replace(/[^0-9]/g, '');
         const isOwner = isMe || senderDigits === config.OWNER_NUMBER.replace(/[^0-9]/g, '');
 
         if (instanceSettings.mode === 'private' && !isOwner && trigger !== 'pair' && registry.find(trigger)?.category !== 'sad sang') {
@@ -764,7 +531,7 @@ class BotManager {
           return;
         }
 
-        const isInstanceOwner = isMe || senderDigits === botNumber || inList(instanceSettings.sudoList);
+        const isInstanceOwner = isMe || senderDigits === botNumber || (senderClean && (instanceSettings.sudoList || []).includes(senderClean));
 
         if (instanceSettings.recording) { try { await sock.sendPresenceUpdate('recording', from); } catch (e) {} }
 
@@ -812,12 +579,12 @@ class BotManager {
         const origReply = ctx.reply;
         ctx.reply = (...a) => { if (typeof a[0] === 'string' && a[0].startsWith('❌')) failed = true; return origReply(...a); };
         const silent = cmd.name === 'nice' || cmd.category === 'sad sang';
-        if (!silent && CMD_REACT === 'all') react('⏳');
+        if (!silent) react('⏳');
         try {
           await cmd.execute(ctx);
-          if (!silent && CMD_REACT !== 'off') react(failed ? '❌' : '✅');
+          if (!silent) react(failed ? '❌' : '✅');
         } catch (e) {
-          if (!silent && CMD_REACT !== 'off') react('❌');
+          if (!silent) react('❌');
           const short = String(e?.message || e).split('\n')[0].slice(0, 160);
           await sock.sendMessage(from, { text: `❌ ${short}` }, { quoted: msg }).catch(() => {});
         }
@@ -856,17 +623,15 @@ class BotManager {
         for (const part of participants) {
           const jid = typeof part === 'string' ? part : part.id || part.phoneNumber;
           if (!jid) continue;
-          // Ek group mein kai bots hon (chahe alag servers par) to welcome/goodbye sirf ek bot bhejta hai
-          if ((action === 'add' || action === 'remove') && !(await store.claim(`${action}:${id}:${digitsOf(jid)}`))) continue;
           const tag = `@${jid.split('@')[0]}`;
           if (action === 'add') {
             const tpl = s.welcomeMessage || WELCOME_TEMPLATE;
-            const text = tpl.split('{user}').join(tag).split('{group}').join(metadata.subject).split('{count}').join(String(metadata.participants.length));
+            const text = tpl.replace('{user}', tag).replace('{group}', metadata.subject).replace('{count}', metadata.participants.length);
             let pp = null; try { pp = await sock.profilePictureUrl(jid, 'image'); } catch (e) {}
             await sock.sendMessage(id, pp ? { image: { url: pp }, caption: text, mentions: [jid] } : { text, mentions: [jid] });
           } else if (action === 'remove') {
             const tpl = s.goodbyeMessage || GOODBYE_TEMPLATE;
-            await sock.sendMessage(id, { text: tpl.split('{user}').join(tag).split('{group}').join(metadata.subject), mentions: [jid] });
+            await sock.sendMessage(id, { text: tpl.replace('{user}', tag).replace('{group}', metadata.subject), mentions: [jid] });
           } else {
             await sock.sendMessage(id, { text: `${tag} was ${action === 'promote' ? 'promoted' : 'demoted'}.`, mentions: [jid] });
           }
@@ -893,16 +658,11 @@ class BotManager {
           pairingPromise,
           new Promise((_, reject) => setTimeout(() => reject(new Error('WhatsApp se pairing code lene mein 20s se zyada lag gaye. Dobara koshish karein.')), 20000)),
         ]);
-        return { code, number: cleanNumber, status: instanceData.status, replacing: swapMode };
+        return { code, number: cleanNumber, status: instanceData.status };
       } catch (err) {
-        if (swapMode) {
-          // naya pairing fail: sirf pending saaf, purani asli connection waise hi
-          await this._abortSwap(cleanNumber, swapToken, sock, auth);
-        } else {
-          try { sock.ev.removeAllListeners(); } catch (e) {}
-          try { sock.end(err); } catch (e) {}
-          this.instances.delete(cleanNumber);
-        }
+        try { sock.ev.removeAllListeners(); } catch (e) {}
+        try { sock.end(err); } catch (e) {}
+        this.instances.delete(cleanNumber);
         throw err;
       }
     }
