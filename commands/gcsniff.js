@@ -23,15 +23,25 @@ module.exports = [
           `Ab apne *phone* se (jis number par ye bot linked hai) ye 2 kaam karo, ek ke baad ek:\n` +
           `1️⃣ Kisi group mein (jahan ye bot bhi ho) *pic wala group status* lagao.\n` +
           `2️⃣ Phir kisi member ka (ya apna) group status *admin ban kar delete* karo.\n\n` +
-          `Uske baad: *${prefix}gcsniff raw* likh kar jo aaye wo mujhe bhej do.`
+          `Uske baad: *${prefix}gcsniff phone* likh kar jo aaye wo mujhe bhej do (bot ke apne entries is mein nahi aate).`
         );
       }
       if (sub === 'off') { sniff.disable(); return reply('🎙️ Sniff OFF.'); }
 
       const list = sniff.entries(botNumber);
+      if (sub === 'phone') {
+        // Sirf asli (phone ya doosre members ke) group status post/delete — bot ke apne bheje aur unke echo nahi. Ek chhota message.
+        const ph = sniff.phoneEntries(botNumber);
+        if (!ph.length) return reply(`📭 Phone wala koi group status post/delete record nahi hua.\n\nPehle ${prefix}gcsniff on likho, phir *phone se* (is bot wale number se) pic wala group status lagao aur dobara admin ban kar delete karo, phir ${prefix}gcsniff phone.`);
+        const compact = ph.map((e) => ({ t: ago(e.t), kind: e.kind, own: e.own, stanza: e.stanza, revokedKey: e.revokedKey, shape: e.shape }));
+        const body = JSON.stringify(compact, null, 1);
+        const parts = chunk(body);
+        for (let i = 0; i < parts.length; i++) await reply(`📱 *gcsniff phone ${i + 1}/${parts.length}* (${ph.length} event)\n\`\`\`${parts[i]}\`\`\``);
+        return undefined;
+      }
       if (sub === 'raw') {
         if (!list.length) return reply(`📭 Abhi kuch record nahi hua. Pehle ${prefix}gcsniff on, phir phone se status post + delete karo.`);
-        const body = JSON.stringify(list.map((e) => ({ ...e, t: ago(e.t) })), null, 1);
+        const body = JSON.stringify(list.map((e) => ({ ...e, t: ago(e.t), ...(sniff.isOurs(e) ? { shape: '(bot ka apna / echo)' } : {}) })), null, 1);
         const parts = chunk(body);
         for (let i = 0; i < parts.length; i++) await reply(`🧱 *gcsniff raw ${i + 1}/${parts.length}*\n\`\`\`${parts[i]}\`\`\``);
         return undefined;
