@@ -11,7 +11,6 @@ module.exports = [
     async execute(ctx) {
       const { sock, msg, from } = ctx;
       
-      // Agar message quote kiya gaya hai, toh quoted message uthayein
       const quoted = msg.message?.extendedTextMessage?.contextInfo?.quotedMessage;
       if (!quoted) {
         return ctx.reply('❌ Kisi view-once message par reply karke .vv likhein.');
@@ -19,14 +18,12 @@ module.exports = [
 
       const quotedId = msg.message.extendedTextMessage.contextInfo.stanzaId;
       
-      // Cache se message nikaalein
       const cachedMsg = viewOnceCache.get(quotedId);
       if (!cachedMsg) {
         return ctx.reply('❌ Cache mein message nahi mila. Shayad purana hai.');
       }
 
       try {
-        // FIX: Baileys 7 mein downloadMediaMessage use karne ka naya tareeqa
         const buffer = await downloadMediaMessage(
           cachedMsg, 
           'buffer', 
@@ -38,8 +35,13 @@ module.exports = [
           return ctx.reply('❌ Media download nahi ho saka (empty buffer).');
         }
 
-        // Media type detect karein
-        const type = Object.keys(cachedMsg.message)[0].replace('Message', '');
+        // FIX: Wrapper ke andar se asli media type nikaalein
+        let actualMsg = cachedMsg.message;
+        if (actualMsg.viewOnceMessage) actualMsg = actualMsg.viewOnceMessage.message;
+        if (actualMsg.viewOnceMessageV2) actualMsg = actualMsg.viewOnceMessageV2.message;
+        if (actualMsg.viewOnceMessageV2Extension) actualMsg = actualMsg.viewOnceMessageV2Extension.message;
+        
+        const type = Object.keys(actualMsg)[0].replace('Message', '');
         
         if (type === 'image') {
           await sock.sendMessage(from, { image: buffer, caption: '✅ View Once Image' }, { quoted: msg });
