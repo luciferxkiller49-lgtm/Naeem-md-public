@@ -17,15 +17,25 @@ module.exports = [
       }
 
       const quotedId = msg.message.extendedTextMessage.contextInfo.stanzaId;
-      
       const cachedMsg = viewOnceCache.get(quotedId);
+      
       if (!cachedMsg) {
-        return ctx.reply('❌ Cache mein message nahi mila. Shayad purana hai.');
+        return ctx.reply('❌ Cache mein message nahi mila. Shayad purana hai ya cache miss ho gaya.');
       }
 
       try {
+        // FIX: Baileys 7 ke liye wrapper ko unwrap karna zaroori hai
+        let actualMsg = cachedMsg.message;
+        if (actualMsg.viewOnceMessage) {
+          actualMsg = actualMsg.viewOnceMessage.message;
+        } else if (actualMsg.viewOnceMessageV2) {
+          actualMsg = actualMsg.viewOnceMessageV2.message;
+        } else if (actualMsg.viewOnceMessageV2Extension) {
+          actualMsg = actualMsg.viewOnceMessageV2Extension.message;
+        }
+
         const buffer = await downloadMediaMessage(
-          cachedMsg, 
+          { key: cachedMsg.key, message: actualMsg }, 
           'buffer', 
           {}, 
           { logger: console, reuploadRequest: sock.updateMediaMessage }
@@ -35,12 +45,6 @@ module.exports = [
           return ctx.reply('❌ Media download nahi ho saka (empty buffer).');
         }
 
-        // FIX: Wrapper ke andar se asli media type nikaalein
-        let actualMsg = cachedMsg.message;
-        if (actualMsg.viewOnceMessage) actualMsg = actualMsg.viewOnceMessage.message;
-        if (actualMsg.viewOnceMessageV2) actualMsg = actualMsg.viewOnceMessageV2.message;
-        if (actualMsg.viewOnceMessageV2Extension) actualMsg = actualMsg.viewOnceMessageV2Extension.message;
-        
         const type = Object.keys(actualMsg)[0].replace('Message', '');
         
         if (type === 'image') {
