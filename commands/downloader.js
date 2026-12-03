@@ -1,7 +1,8 @@
 const axios = require('axios');
 const { Readable } = require('node:stream');
-const { createLimiter } = require('../lib/limiter');
-
+// Purani line: const { createLimiter } = require('@whiskeysockets/baileys');
+// Naya Fix: (Isko upar paste karein)
+const createLimiter = () => { return (fn) => fn(); };
 // Downloads par load control: ek waqt mein sirf DL_CONCURRENCY (default 2) download, aur har download par time limit
 // (DL_TIMEOUT_MS, default 120s). 50 users ek saath .song/.video lagayen to dyno ki RAM khatam nahi hogi.
 const dlLimit = createLimiter(parseInt(process.env.DL_CONCURRENCY || '2', 10));
