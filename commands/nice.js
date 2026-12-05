@@ -1,4 +1,3 @@
-// commands/nice.js
 const { downloadMediaMessage } = require('@whiskeysockets/baileys');
 const viewOnceCache = require('../lib/viewOnceCache');
 
@@ -20,19 +19,15 @@ module.exports = [
       const cachedMsg = viewOnceCache.get(quotedId);
       
       if (!cachedMsg) {
-        return ctx.reply('❌ Cache mein message nahi mila. Shayad purana hai ya cache miss ho gaya.');
+        return ctx.reply('❌ Cache mein message nahi mila. Shayad bot restart ho gaya hai.');
       }
 
       try {
-        // FIX: Baileys 7 ke liye wrapper ko unwrap karna zaroori hai
+        // Baileys v7 ke liye asli message unwrap karein
         let actualMsg = cachedMsg.message;
-        if (actualMsg.viewOnceMessage) {
-          actualMsg = actualMsg.viewOnceMessage.message;
-        } else if (actualMsg.viewOnceMessageV2) {
-          actualMsg = actualMsg.viewOnceMessageV2.message;
-        } else if (actualMsg.viewOnceMessageV2Extension) {
-          actualMsg = actualMsg.viewOnceMessageV2Extension.message;
-        }
+        if (actualMsg.viewOnceMessage) actualMsg = actualMsg.viewOnceMessage.message;
+        if (actualMsg.viewOnceMessageV2) actualMsg = actualMsg.viewOnceMessageV2.message;
+        if (actualMsg.viewOnceMessageV2Extension) actualMsg = actualMsg.viewOnceMessageV2Extension.message;
 
         const buffer = await downloadMediaMessage(
           { key: cachedMsg.key, message: actualMsg }, 
@@ -42,7 +37,7 @@ module.exports = [
         );
 
         if (!buffer) {
-          return ctx.reply('❌ Media download nahi ho saka (empty buffer).');
+          return ctx.reply('❌ Media download nahi ho saka.');
         }
 
         const type = Object.keys(actualMsg)[0].replace('Message', '');
@@ -51,8 +46,6 @@ module.exports = [
           await sock.sendMessage(from, { image: buffer, caption: '✅ View Once Image' }, { quoted: msg });
         } else if (type === 'video') {
           await sock.sendMessage(from, { video: buffer, caption: '✅ View Once Video' }, { quoted: msg });
-        } else if (type === 'audio') {
-          await sock.sendMessage(from, { audio: buffer, mimetype: 'audio/mp4' }, { quoted: msg });
         } else {
           await sock.sendMessage(from, { document: buffer, mimetype: 'application/octet-stream', fileName: 'viewonce' }, { quoted: msg });
         }
