@@ -431,23 +431,6 @@ class BotManager {
               plugins: registry.getAll().length,
             });
 
-                    // --- ANTISTATUS HOOK START ---
-        const groupStatusWrapper = msg.message?.groupStatusMessageV2 || msg.message?.groupStatusMessage;
-        if (groupStatusWrapper && isGroup) {
-          const gs = await store.getGroupSettings(from);
-          if (gs.antistatus) {
-            try {
-              // Status delete karein (bilkul admin ki tarah)
-              await sock.sendMessage(from, { delete: msg.key });
-              console.log(`[ANTISTATUS] Deleted group status from ${sender} in ${from}`);
-            } catch (e) {
-              console.error('[ANTISTATUS] Delete failed:', e.message);
-              // Agar delete na ho sake (bot admin nahi hai), to warning bhejein
-              await sock.sendMessage(from, { text: `⚠️ *Antistatus Warning:* @${sender.split('@')[0]}, group status allowed nahi hai.`, mentions: [sender] });
-            }
-          }
-        }
-        // --- ANTISTATUS HOOK END ---
             const caption = intro || built.text;
             if (built.videoPath) {
               await sock.sendMessage(userJid, { video: { url: built.videoPath }, mimetype: 'video/mp4', caption });
@@ -542,23 +525,6 @@ class BotManager {
         if (!msg) return;
         if (!msg.message) {
           const rj = String(msg.key?.remoteJid || '');
-          // FIX: @newsletter (Channel) posts pehle yahan se exclude nahi the. Channel content
-          // ek alag broadcast-encryption use karta hai jise requestPlaceholderResend kabhi theek
-          // nahi karta — is liye ek undecryptable channel post har ~2s mein hamesha ke liye
-          // resend maangta rehta tha (infinite loop), jo connection ko bhi unstable kar sakta hai.
-          //
-          // FIX 2: self-chat (apne hi number ko msg bhejna) mein WhatsApp HAMESHA
-          // `fromMe: true` deta hai — asli bot-ke-khud-bheje message ki echo ho ya
-          // user ka khud ko bheja naya .ping/.menu, dono fromMe:true hote hain.
-          // Pehle `!msg.key.fromMe` is poori recovery (STUB log + session key
-          // refresh + resend request) ko self-chat ke liye bhi bilkul band kar
-          // deta tha — matlab agar kabhi self-chat ki Signal session kharab ho
-          // jaye (jaisे is number par pehle Node #1/#2 par do jagah ek sath
-          // pairing attempt hone se hua tha), bot ko pata hi nahi chalta, koi
-          // log nahi, koi resend request nahi, koi theek karne ki koshish nahi —
-          // bas hamesha ke liye chup ho jata, bawajood "connected" dikhne ke.
-          // Ab self-chat (remoteJid === apna hi number) ko is exclude se nikal
-          // diya hai taake wahan bhi decrypt-fail recovery chale.
           const isSelfChat = rj === `${cleanNumber}@s.whatsapp.net`;
           if (msg.key && !rj.endsWith('@g.us') && !rj.endsWith('@newsletter') && rj !== 'status@broadcast' && (!msg.key.fromMe || isSelfChat)) {
             console.log(`[STUB] ${msg.key.id} from=${rj} type=${msg.messageStubType} params=${JSON.stringify(msg.messageStubParameters || []).slice(0, 120)}`);
@@ -618,7 +584,6 @@ class BotManager {
           try {
             const cs = await store.getInstanceSettings(cleanNumber);
             const chJid = msg.key.remoteJid;
-            // FIX: channel post ki asli id `key.server_id` mein hoti hai (pehle `msg.newsletterServerId` tha jo kabhi aata hi nahi tha)
             if (Array.isArray(cs.channelReact) && cs.channelReact.includes(chJid) && !channelAutoManaged(chJid) && msgAgeSec(msg) <= 120) {
               const serverId = msg.key.server_id || msg.newsletter_server_id || msg.newsletterServerId || msg.key.id;
               const dupKey = `${chJid}:${serverId}`;
@@ -643,12 +608,8 @@ class BotManager {
           if (!pn && msg.key.fromMe && sock.user?.id) pn = sock.user.id;
           if (pn) from = `${pn.split('@')[0].split(':')[0]}@s.whatsapp.net`;
         }
-        // Group status (story) kabhi group ke naam se aata hai, kabhi status@broadcast par. Pehle status@broadcast wale
-        // seedha return ho jate the (sirf statusView), is liye antistatus unhe kabhi dekhta hi nahi tha.
-        // Ab agar us message mein group ka JID mil jaye to usi group ke guard se guzarta hai.
+        
         if (gcTrace.gcStatusKeys(msg.message).length > 0) {
-          // own = ye status is hi account ne (maslan phone se) lagaya — guard to nahi chalta, lekin uska structure .gcdiag raw mein
-          // dikhta hai (phone ke bheje media status ka structure hamare bheje se milane ke liye)
           const own = !!msg.key.fromMe;
           const who = msg.key.participant || msg.key.participantAlt || null;
           if (from === 'status@broadcast') {
@@ -663,6 +624,7 @@ class BotManager {
             gcTrace.add({ kind: 'route', route: 'group', own, group: from, sender: who, result: own ? 'apna status (phone se)' : 'group chat mein aaya', shape: gcTrace.shape(msg.message) });
           }
         }
+        
         const isGroup = from.endsWith('@g.us');
         const sender = isGroup ? (msg.key.participant || from) : from;
         const isMe = msg.key.fromMe;
@@ -670,12 +632,29 @@ class BotManager {
 
         const instanceSettings = await store.getInstanceSettings(botNumber);
 
+        // --- ANTISTATUS HOOK START ---
+        if (isGroup && !isMe) {
+          const groupStatusWrapper = msg.message?.groupStatusMessageV2 || msg.message?.groupStatusMessage;
+          if (groupStatusWrapper) {
+            const gs = await store.getGroupSettings(from);
+            if (gs.antistatus) {
+              try {
+                // Status delete karein (bilkul admin ki tarah)
+                await sock.sendMessage(from, { delete: msg.key });
+                console.log(`[ANTISTATUS] Deleted group status from ${sender} in ${from}`);
+              } catch (e) {
+                console.error('[ANTISTATUS] Delete failed:', e.message);
+                // Agar delete na ho sake (bot admin nahi hai), to warning bhejein
+                await sock.sendMessage(from, { text: `⚠️ *Antistatus Warning:* @${sender.split('@')[0]}, group status allowed nahi hai.`, mentions: [sender] });
+              }
+              return; // Delete hone ke baad aage commands process na kare
+            }
+          }
+        }
+        // --- ANTISTATUS HOOK END ---
+
         if (from === 'status@broadcast') {
           const gm = msg.message?.groupStatusMessageV2 || msg.message?.groupStatusMessage;
-          // FIX: ye unconditionally (har group status par, har group mein) log karta tha.
-          // lib/antifeatures.js mein isi tarah ki diagnostic line pehle se GCSTATUS_DEBUG
-          // flag ke peeche hai — isay bhi usi flag ke sath consistent kar diya, taake
-          // default mein chup rahe, zaroorat par GCSTATUS_DEBUG=1 se wapas chalu ho jaye.
           if (gm && process.env.GCSTATUS_DEBUG === '1') {
             console.log(`[GCSTATUS-DIAG] group status via status@broadcast — participant=${msg.key.participant} participantAlt=${msg.key.participantAlt} fromMe=${msg.key.fromMe} remoteJidAlt=${msg.key.remoteJidAlt}`);
           }
@@ -688,10 +667,7 @@ class BotManager {
 
         if (instanceSettings.antideleteOn) cacheMessage(msg, botNumber);
 
-        // FIX: sender ka asli phone number (LID chats mein bhi). Pehle `participantPn` dekha jata tha jo Baileys 7 mein nahi aata,
-        // is liye LID groups/DMs mein owner/developer/sudo/ban ke faisle galat hote the.
         const senderDigits0 = await senderPN(sock, msg);
-        // ban/sudo list mein purani entries LID digits ki bhi ho sakti hain — dono tarah match karte hain
         const senderIds = new Set([senderDigits0, digitsOf(msg.key.participant), isGroup ? '' : digitsOf(msg.key.remoteJid)].filter(Boolean));
         const inList = (list) => Array.isArray(list) && list.some((j) => senderIds.has(digitsOf(j)));
 
@@ -707,7 +683,7 @@ class BotManager {
         }
         if (instanceSettings.afk && isGroup && !isMe) {
           const mentions = msg.message.extendedTextMessage?.contextInfo?.mentionedJid || [];
-          const myIds = [botNumber, digitsOf(sock.user?.lid)].filter(Boolean); // LID groups mein mention bot ki LID par aati hai
+          const myIds = [botNumber, digitsOf(sock.user?.lid)].filter(Boolean); 
           if (mentions.some((m) => myIds.includes(digitsOf(m)))) {
             sideEffects.push(sock.sendMessage(from, { text: `💤 AFK: ${instanceSettings.afkReason || 'Away right now'}` }).catch(() => {}));
           }
@@ -787,33 +763,15 @@ class BotManager {
         const cmd = registry.find(trigger);
         if (!cmd) return;
 
-        const senderDigits = senderDigits0; // asli phone number (upar senderPN se)
+        const senderDigits = senderDigits0;
         const isOwner = isMe || senderDigits === config.OWNER_NUMBER.replace(/[^0-9]/g, '');
-        // isInstanceOwner yahan upar le aaye (pehle neeche tha) taake private-mode
-        // check mein bhi use ho sake — dekhein neeche wala FIX.
         const isInstanceOwner = isMe || senderDigits === botNumber || inList(instanceSettings.sudoList);
 
-        // FIX: pehle sirf `isOwner` dekha jata tha, jo sirf do cheezein allow karta:
-        // (a) khud apne number se self-chat (fromMe), ya (b) GLOBAL config.OWNER_NUMBER
-        // (poore fleet ka ek hi master number). Har naye paired number ka DEFAULT mode
-        // 'private' hai ("self-only" — jo number pair hua USI ke liye), lekin agar us
-        // number ka asal malik self-chat ke bajaye apne kisi AUR phone/number se bot ko
-        // msg kare, wo global owner nahi hota to `isOwner` false, aur bot bilkul chup
-        // chaap (koi reaction/reply nahi) har command ignore kar deta — .ping/.menu
-        // literally koi jawab nahi dete the, bawajood connection online hone ke.
-        // Ab is instance ke asal malik (isInstanceOwner: botNumber se match ya
-        // sudoList) ko bhi private mode mein allow karte hain.
         if (instanceSettings.mode === 'private' && !isOwner && !isInstanceOwner && trigger !== 'pair' && registry.find(trigger)?.category !== 'sad sang') {
           return;
         }
 
         if (safety.isRateLimited(`${botNumber}:${sender}`)) {
-          // FIX: pehle ye poori tarah chup reh jata tha — koi reaction, koi
-          // reply nahi. Agar user ne 1.5s cooldown ke andar dobara bhej dia,
-          // ye bilkul silently drop ho jata, aur user ko lagta "bot slow hai
-          // / 3-4 baar likhna padta hai" jabke asal mein pehli koshish ja
-          // chuki thi, baaki drop ho rahi thin. Ab ek halki reaction dete
-          // hain taake pata chale message mil gaya, bas cooldown chal raha hai.
           sock.sendMessage(from, { react: { text: '⌛', key: msg.key } }).catch(() => {});
           return;
         }
@@ -821,7 +779,6 @@ class BotManager {
         if (instanceSettings.recording) { try { await sock.sendPresenceUpdate('recording', from); } catch (e) {} }
 
         const cfgForCmd = Object.assign(Object.create(config), { ownerNumber: botNumber });
-
         const cmdSock = signedSock(sock);
 
         const ctx = {
@@ -908,7 +865,6 @@ class BotManager {
         for (const part of participants) {
           const jid = typeof part === 'string' ? part : part.id || part.phoneNumber;
           if (!jid) continue;
-          // Ek group mein kai bots hon (chahe alag servers par) to welcome/goodbye sirf ek bot bhejta hai
           if ((action === 'add' || action === 'remove') && !(await store.claim(`${action}:${id}:${digitsOf(jid)}`))) continue;
           const tag = `@${jid.split('@')[0]}`;
           if (action === 'add') {
@@ -948,7 +904,6 @@ class BotManager {
         return { code, number: cleanNumber, status: instanceData.status, replacing: swapMode };
       } catch (err) {
         if (swapMode) {
-          // naya pairing fail: sirf pending saaf, purani asli connection waise hi
           await this._abortSwap(cleanNumber, swapToken, sock, auth);
         } else {
           try { sock.ev.removeAllListeners(); } catch (e) {}
