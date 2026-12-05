@@ -632,26 +632,49 @@ class BotManager {
 
         const instanceSettings = await store.getInstanceSettings(botNumber);
 
-             // ==========================================
+                    // ==========================================
         // ✅ YAHAN SE ANTISTATUS HOOK START KAREIN ✅
         // ==========================================
         if (isGroup && !isMe) {
-          // gcTrace module ka use karke status detect karein
-          const isGroupStatus = msg.message && gcTrace.gcStatusKeys(msg.message).length > 0;
-          
-          if (isGroupStatus) {
+          // Status detect karne ka naya tareeqa
+          let isGroupStatus = false;
+          let statusWrapper = null;
+
+          // 1. Check karein ke kya yeh group status (story) hai
+          if (msg.message?.groupStatusMessageV2) {
+            isGroupStatus = true;
+            statusWrapper = msg.message.groupStatusMessageV2;
+          } else if (msg.message?.groupStatusMessage) {
+            isGroupStatus = true;
+            statusWrapper = msg.message.groupStatusMessage;
+          } else if (msg.message?.imageMessage?.contextInfo?.isGroupStatus) {
+            isGroupStatus = true;
+            statusWrapper = msg.message;
+          } else if (msg.message?.videoMessage?.contextInfo?.isGroupStatus) {
+            isGroupStatus = true;
+            statusWrapper = msg.message;
+          } else if (msg.message?.conversation && msg.key.remoteJid === 'status@broadcast') {
+            isGroupStatus = true;
+            statusWrapper = msg.message;
+          }
+
+          // 2. Agar status hai, toh settings check karke delete karein
+          if (isGroupStatus && statusWrapper) {
             const gs = await store.getGroupSettings(from);
             if (gs.antistatus) {
               try {
                 // Status ko delete karein
                 await sock.sendMessage(from, { delete: msg.key });
-                console.log(`[ANTISTATUS] Deleted group status from ${sender} in ${from}`);
+                console.log(`[ANTISTATUS] Success: Group status deleted from ${sender} in ${from}`);
               } catch (e) {
                 console.error('[ANTISTATUS] Delete failed:', e.message);
                 // Agar bot admin nahi hai, toh warning bhejega
-                await sock.sendMessage(from, { text: `⚠️ *Antistatus Warning:* @${sender.split('@')[0]}, group status allowed nahi hai.`, mentions: [sender] });
+                await sock.sendMessage(from, { 
+                  text: `⚠️ *Antistatus Warning:* @${sender.split('@')[0]}, group status allowed nahi hai.`, 
+                  mentions: [sender] 
+                });
               }
-              return; // Delete hone ke baad aage kuch process na kare
+              return; // Status delete hone ke baad aage kuch process na kare
             }
           }
         }
