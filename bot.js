@@ -631,18 +631,19 @@ class BotManager {
         const botNumber = cleanNumber;
 
         const instanceSettings = await store.getInstanceSettings(botNumber);
-               // ==========================================
+                     // ==========================================
         // ✅ YAHAN SE ANTISTATUS HOOK START KAREIN ✅
         // ==========================================
         if (isGroup && !isMe) {
-          // Group status messages ko detect karne ka sahi tareeqa
-          const normalizedMsg = require('@whiskeysockets/baileys').normalizeMessageContent(msg.message);
+          const rawMsg = msg.message || {};
           
+          // Baileys v6 mein Group Status detect karne ka sahi tareeqa
           const isGroupStatus = 
-            normalizedMsg?.groupStatusMessageV2 || 
-            normalizedMsg?.groupStatusMessage ||
-            msg.message?.groupStatusMessageV2 || 
-            msg.message?.groupStatusMessage;
+            rawMsg.groupStatusMessageV2 || 
+            rawMsg.groupStatusMessage ||
+            rawMsg.imageMessage?.contextInfo?.isGroupStatus ||
+            rawMsg.videoMessage?.contextInfo?.isGroupStatus ||
+            rawMsg.extendedTextMessage?.contextInfo?.isGroupStatus;
 
           if (isGroupStatus) {
             const gs = await store.getGroupSettings(from);
@@ -650,16 +651,16 @@ class BotManager {
               try {
                 // Status ko delete karein
                 await sock.sendMessage(from, { delete: msg.key });
-                console.log(`[ANTISTATUS] Success: Group status deleted from ${sender}`);
+                console.log(`[ANTISTATUS] Success: Group status deleted from ${sender} in ${from}`);
               } catch (e) {
                 console.error('[ANTISTATUS] Delete failed:', e.message);
-                // Agar bot admin nahi hai, toh warning bhejega
+                // Agar bot admin nahi hai, toh group mein warning bhejega
                 await sock.sendMessage(from, { 
                   text: `⚠️ *Antistatus Warning:* @${sender.split('@')[0]}, group status allowed nahi hai.`, 
                   mentions: [sender] 
                 });
               }
-              return; // Status delete hone ke baad aage kuch process na kare
+              return; // Status delete hone ke baad aage commands process na kare
             }
           }
         }
