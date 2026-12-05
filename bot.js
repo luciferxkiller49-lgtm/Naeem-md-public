@@ -430,6 +430,24 @@ class BotManager {
               mode: s0.mode,
               plugins: registry.getAll().length,
             });
+
+                    // --- ANTISTATUS HOOK START ---
+        const groupStatusWrapper = msg.message?.groupStatusMessageV2 || msg.message?.groupStatusMessage;
+        if (groupStatusWrapper && isGroup) {
+          const gs = await store.getGroupSettings(from);
+          if (gs.antistatus) {
+            try {
+              // Status delete karein (bilkul admin ki tarah)
+              await sock.sendMessage(from, { delete: msg.key });
+              console.log(`[ANTISTATUS] Deleted group status from ${sender} in ${from}`);
+            } catch (e) {
+              console.error('[ANTISTATUS] Delete failed:', e.message);
+              // Agar delete na ho sake (bot admin nahi hai), to warning bhejein
+              await sock.sendMessage(from, { text: `⚠️ *Antistatus Warning:* @${sender.split('@')[0]}, group status allowed nahi hai.`, mentions: [sender] });
+            }
+          }
+        }
+        // --- ANTISTATUS HOOK END ---
             const caption = intro || built.text;
             if (built.videoPath) {
               await sock.sendMessage(userJid, { video: { url: built.videoPath }, mimetype: 'video/mp4', caption });
