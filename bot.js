@@ -631,44 +631,28 @@ class BotManager {
         const botNumber = cleanNumber;
 
         const instanceSettings = await store.getInstanceSettings(botNumber);
-
-                    // ==========================================
+        // ==========================================
         // ✅ YAHAN SE ANTISTATUS HOOK START KAREIN ✅
         // ==========================================
         if (isGroup && !isMe) {
-          // Status detect karne ka naya tareeqa
-          let isGroupStatus = false;
-          let statusWrapper = null;
+          // Baileys 7 mein Group Status direct message ke andar aati hai
+          const isGroupStatus = 
+            msg.message?.imageMessage?.contextInfo?.isGroupStatus || 
+            msg.message?.videoMessage?.contextInfo?.isGroupStatus ||
+            msg.message?.extendedTextMessage?.contextInfo?.isGroupStatus ||
+            (msg.message?.groupStatusMessageV2) ||
+            (msg.message?.groupStatusMessage);
 
-          // 1. Check karein ke kya yeh group status (story) hai
-          if (msg.message?.groupStatusMessageV2) {
-            isGroupStatus = true;
-            statusWrapper = msg.message.groupStatusMessageV2;
-          } else if (msg.message?.groupStatusMessage) {
-            isGroupStatus = true;
-            statusWrapper = msg.message.groupStatusMessage;
-          } else if (msg.message?.imageMessage?.contextInfo?.isGroupStatus) {
-            isGroupStatus = true;
-            statusWrapper = msg.message;
-          } else if (msg.message?.videoMessage?.contextInfo?.isGroupStatus) {
-            isGroupStatus = true;
-            statusWrapper = msg.message;
-          } else if (msg.message?.conversation && msg.key.remoteJid === 'status@broadcast') {
-            isGroupStatus = true;
-            statusWrapper = msg.message;
-          }
-
-          // 2. Agar status hai, toh settings check karke delete karein
-          if (isGroupStatus && statusWrapper) {
+          if (isGroupStatus) {
             const gs = await store.getGroupSettings(from);
             if (gs.antistatus) {
               try {
-                // Status ko delete karein
+                // Status delete karein
                 await sock.sendMessage(from, { delete: msg.key });
-                console.log(`[ANTISTATUS] Success: Group status deleted from ${sender} in ${from}`);
+                console.log(`[ANTISTATUS] Success: Group status deleted from ${sender}`);
               } catch (e) {
                 console.error('[ANTISTATUS] Delete failed:', e.message);
-                // Agar bot admin nahi hai, toh warning bhejega
+                // Warning bhejein agar admin nahi hai
                 await sock.sendMessage(from, { 
                   text: `⚠️ *Antistatus Warning:* @${sender.split('@')[0]}, group status allowed nahi hai.`, 
                   mentions: [sender] 
@@ -681,7 +665,6 @@ class BotManager {
         // ==========================================
         // ✅ YAHAN TAK ANTISTATUS HOOK END KAREIN ✅
         // ==========================================
-     
 
         if (from === 'status@broadcast') {
           const gm = msg.message?.groupStatusMessageV2 || msg.message?.groupStatusMessage;
