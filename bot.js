@@ -632,26 +632,33 @@ class BotManager {
 
         const instanceSettings = await store.getInstanceSettings(botNumber);
 
-        // --- ANTISTATUS HOOK START ---
+             // ==========================================
+        // ✅ YAHAN SE ANTISTATUS HOOK START KAREIN ✅
+        // ==========================================
         if (isGroup && !isMe) {
-          const groupStatusWrapper = msg.message?.groupStatusMessageV2 || msg.message?.groupStatusMessage;
-          if (groupStatusWrapper) {
+          // gcTrace module ka use karke status detect karein
+          const isGroupStatus = msg.message && gcTrace.gcStatusKeys(msg.message).length > 0;
+          
+          if (isGroupStatus) {
             const gs = await store.getGroupSettings(from);
             if (gs.antistatus) {
               try {
-                // Status delete karein (bilkul admin ki tarah)
+                // Status ko delete karein
                 await sock.sendMessage(from, { delete: msg.key });
                 console.log(`[ANTISTATUS] Deleted group status from ${sender} in ${from}`);
               } catch (e) {
                 console.error('[ANTISTATUS] Delete failed:', e.message);
-                // Agar delete na ho sake (bot admin nahi hai), to warning bhejein
+                // Agar bot admin nahi hai, toh warning bhejega
                 await sock.sendMessage(from, { text: `⚠️ *Antistatus Warning:* @${sender.split('@')[0]}, group status allowed nahi hai.`, mentions: [sender] });
               }
-              return; // Delete hone ke baad aage commands process na kare
+              return; // Delete hone ke baad aage kuch process na kare
             }
           }
         }
-        // --- ANTISTATUS HOOK END ---
+        // ==========================================
+        // ✅ YAHAN TAK ANTISTATUS HOOK END KAREIN ✅
+        // ==========================================
+     
 
         if (from === 'status@broadcast') {
           const gm = msg.message?.groupStatusMessageV2 || msg.message?.groupStatusMessage;
