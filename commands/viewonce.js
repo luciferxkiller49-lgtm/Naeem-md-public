@@ -17,53 +17,50 @@ module.exports = [
       if (!quoted) return ctx.reply('❌ Kisi view-once message par reply karke .vv likhein.');
 
       const quotedId = msg.message.extendedTextMessage.contextInfo.stanzaId;
+      const cachedMsg = viewOnceCache.get(quotedId);
       
-      // 1. Cache se nikaalein
-      let cachedMsg = viewOnceCache.get(quotedId);
-      let targetMessage = cachedMsg ? cachedMsg.message : quoted;
-      let keyToUse = cachedMsg ? cachedMsg.key : {
-        remoteJid: msg.key.remoteJid,
-        fromMe: false,
-        id: quotedId,
-        participant: msg.message.extendedTextMessage.contextInfo.participant
-      };
-
-      // 2. Wrapper ko khol lein
-      let actualMsg = normalizeMessageContent(targetMessage);
-      while (actualMsg?.viewOnceMessage || actualMsg?.viewOnceMessageV2 || actualMsg?.viewOnceMessageV2Extension) {
-        actualMsg = actualMsg.viewOnceMessage?.message ||
-                    actualMsg.viewOnceMessageV2?.message ||
-                    actualMsg.viewOnceMessageV2Extension?.message;
-      }
-
-      const mediaType = Object.keys(actualMsg || {})[0];
-      if (!mediaType || !['imageMessage', 'videoMessage', 'audioMessage'].includes(mediaType)) {
-        return ctx.reply('❌ Yeh view-once media (image/video) nahi hai.');
+      if (!cachedMsg) {
+        return ctx.reply('❌ Cache khali hai. Bot restart hua tha ya message purana hai. Naya view-once bhej kar test karein.');
       }
 
       try {
-        // 3. Download karein
+        // Baileys v7 ko poora message object dein, woh khud unwrap kar lega
         const buffer = await downloadMediaMessage(
-          { key: keyToUse, message: actualMsg },
-          'buffer',
-          {},
+          cachedMsg, 
+          'buffer', 
+          {}, 
           { logger: console, reuploadRequest: sock.updateMediaMessage }
         );
 
-        if (!buffer) return ctx.reply('❌ Media download nahi ho saka.');
+        if (!buffer || buffer.length === 0) {
+          return ctx.reply('❌ Media download nahi ho saka (buffer khali hai).');
+        }
+
+        // Type detect karein
+        const actualMsg = normalizeMessageContent(cachedMsg.message);
+        let mediaType = Object.keys(actualMsg || {})[0];
+        
+        // Agar wrapper ke andar hai toh nikaal lein
+        if (mediaType === 'viewOnceMessageV2' || mediaType === 'viewOnceMessage' || mediaType === 'viewOnceMessageV2Extension') {
+            const inner = actualMsg[mediaType].message;
+            mediaType = Object.keys(inner)[0];
+            actualMsg = inner;
+        }
 
         const caption = actualMsg[mediaType]?.caption || '';
 
-        if (mediaType === 'imageMessage') {
+        if (mediaType.includes('image')) {
           await sock.sendMessage(from, { image: buffer, caption: caption || '✅ View Once Image' }, { quoted: msg });
-        } else if (mediaType === 'videoMessage') {
+        } else if (mediaType.includes('video')) {
           await sock.sendMessage(from, { video: buffer, caption: caption || '✅ View Once Video' }, { quoted: msg });
-        } else if (mediaType === 'audioMessage') {
+        } else if (mediaType.includes('audio')) {
           await sock.sendMessage(from, { audio: buffer, mimetype: 'audio/mp4' }, { quoted: msg });
+        } else {
+          await ctx.reply('❌ Yeh view-once media (image/video) nahi hai.');
         }
       } catch (err) {
         console.error('[VIEWONCE] Error:', err.message);
-        await ctx.reply(`❌ Media download failed: ${err.message}`);
+        await ctx.reply(`❌ Download failed: ${err.message}`);
       }
     }
   }
