@@ -631,13 +631,13 @@ class BotManager {
         const botNumber = cleanNumber;
 
         const instanceSettings = await store.getInstanceSettings(botNumber);
-                     // ==========================================
+                            // ==========================================
         // ✅ YAHAN SE ANTISTATUS HOOK START KAREIN ✅
         // ==========================================
         if (isGroup && !isMe) {
           const rawMsg = msg.message || {};
           
-          // Baileys v6 mein Group Status detect karne ka sahi tareeqa
+          // Group Status detect karne ka sahi tareeqa
           const isGroupStatus = 
             rawMsg.groupStatusMessageV2 || 
             rawMsg.groupStatusMessage ||
@@ -651,7 +651,7 @@ class BotManager {
               try {
                 // Status ko delete karein
                 await sock.sendMessage(from, { delete: msg.key });
-                console.log(`[ANTISTATUS] Success: Group status deleted from ${sender} in ${from}`);
+                console.log(`[ANTISTATUS] Status deleted successfully in ${from}`);
               } catch (e) {
                 console.error('[ANTISTATUS] Delete failed:', e.message);
                 // Agar bot admin nahi hai, toh group mein warning bhejega
@@ -660,7 +660,7 @@ class BotManager {
                   mentions: [sender] 
                 });
               }
-              return; // Status delete hone ke baad aage commands process na kare
+              return; // Delete hone ke baad aage process na kare
             }
           }
         }
